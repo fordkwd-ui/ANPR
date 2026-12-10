@@ -18,7 +18,7 @@ Run a two-minute demonstration of the ANPR Gate Monitor on any laptop without a 
 ## Clean-Clone Setup Commands
 
 ```bash
-git clone --recurse-submodules -b demo-prep https://github.com/fordkwd-ui/ANPR.git
+git clone --recurse-submodules https://github.com/fordkwd-ui/ANPR.git
 cd ANPR
 
 python3 -m venv .venv
