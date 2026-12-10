@@ -1,28 +1,40 @@
-"""Database seed script: initializes admin user, gate, and device with printed API key."""
 import asyncio
+import os
 import secrets
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
+from app.config import get_settings
 from app.core.security import hash_api_key, hash_password
-from app.db.session import async_session_factory
+from app.db.base import Base
+from app.db.session import async_session_factory, engine
+import app.models
 from app.models.gate import Device, Gate
 from app.models.user import User, UserRole
 
 
-async def seed(session_maker=None) -> None:
-    factory = session_maker or async_session_factory
-    print("=" * 60)
-    print("🌱 SEEDING VEHICLE GATE MONITORING SYSTEM")
-    print("=" * 60)
+def _ensure_detection_columns(sync_conn) -> None:
+    inspector = inspect(sync_conn)
+    if "detections" not in inspector.get_table_names():
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("detections")}
+    ddl_map = {
+        "vehicle_type_confidence": "FLOAT",
+        "plate_image_key": "VARCHAR(255)",
+        "vehicle_image_key": "VARCHAR(255)",
+    }
+    for col_name, col_type in ddl_map.items():
+        if col_name not in existing_cols:
+            sync_conn.execute(text(f"ALTER TABLE detections ADD COLUMN {col_name} {col_type}"))
 
-    # Ensure tables exist
-    from app.db.base import Base
-    import app.models  # register all models
-    from app.db.session import engine
+
+async def ensure_baseline_data(session_maker=None, quiet: bool = False) -> None:
+    factory = session_maker or async_session_factory
+    settings = get_settings()
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_ensure_detection_columns)
 
     async with factory() as db:
-        # 1. Admin User
         admin_res = await db.execute(select(User).where(User.username == "admin"))
         admin = admin_res.scalar_one_or_none()
         if not admin:
@@ -33,11 +45,9 @@ async def seed(session_maker=None) -> None:
                 active=True,
             )
             db.add(admin)
-            print("👤 Created Admin User:     username='admin' | password='AdminGatePassword2026!'")
-        else:
-            print("ℹ️ Admin user already exists.")
+            if not quiet:
+                print("Created Admin User: username='admin'")
 
-        # 2. Reviewer User
         reviewer_res = await db.execute(select(User).where(User.username == "reviewer"))
         if not reviewer_res.scalar_one_or_none():
             reviewer = User(
@@ -47,9 +57,9 @@ async def seed(session_maker=None) -> None:
                 active=True,
             )
             db.add(reviewer)
-            print("👤 Created Reviewer User:  username='reviewer' | password='ReviewerPass2026!'")
+            if not quiet:
+                print("Created Reviewer User: username='reviewer'")
 
-        # 3. Viewer User
         viewer_res = await db.execute(select(User).where(User.username == "viewer"))
         if not viewer_res.scalar_one_or_none():
             viewer = User(
@@ -59,22 +69,20 @@ async def seed(session_maker=None) -> None:
                 active=True,
             )
             db.add(viewer)
-            print("👤 Created Viewer User:    username='viewer' | password='ViewerPass2026!'")
+            if not quiet:
+                print("Created Viewer User: username='viewer'")
 
-        # 4. Gate
         gate_res = await db.execute(select(Gate).limit(1))
         gate = gate_res.scalar_one_or_none()
         if not gate:
-            gate = Gate(name="Pine Valley Forest Gate", timezone="Asia/Kolkata")
+            gate = Gate(name="Pine Valley Forest Gate", timezone=settings.DEFAULT_TIMEZONE)
             db.add(gate)
             await db.flush()
-            print(f"🌲 Created Forest Gate:     name='{gate.name}' (id={gate.id}) | timezone='{gate.timezone}'")
-        else:
-            print(f"ℹ️ Gate already exists:    id={gate.id} ({gate.name})")
+            if not quiet:
+                print(f"Created Gate: name='{gate.name}' (id={gate.id}, timezone='{gate.timezone}')")
 
-        # 5. Device with Edge API Key
-        import os
-        raw_api_key = os.getenv("DEVICE_API_KEY") or f"gate_key_{secrets.token_urlsafe(32)}"
+        configured_key = (settings.DEVICE_API_KEY or os.getenv("DEVICE_API_KEY") or "").strip()
+        raw_api_key = configured_key or f"gate_key_{secrets.token_urlsafe(32)}"
         key_hash = hash_api_key(raw_api_key)
 
         device_res = await db.execute(select(Device).where(Device.gate_id == gate.id).limit(1))
@@ -87,17 +95,27 @@ async def seed(session_maker=None) -> None:
             )
             db.add(device)
             await db.commit()
-            print(f"📷 Created Gate Device:    name='{device.name}' (id={device.id})")
-            print("=" * 60)
-            print("🔑 PRINTED EDGE API KEY (Keep this safe for gate box!):")
-            print(f"   X-API-Key: {raw_api_key}")
-            print("=" * 60)
+            if not quiet:
+                print(f"Created Gate Device: name='{device.name}' (id={device.id})")
+                print("=" * 60)
+                print("EDGE DEVICE API KEY:")
+                print(f"  X-API-Key: {raw_api_key}")
+                print("=" * 60)
         else:
+            if configured_key and device.api_key_hash != key_hash:
+                device.api_key_hash = key_hash
             await db.commit()
-            print(f"ℹ️ Device already exists:  id={device.id} ({device.name})")
-            print("=" * 60)
+            if not quiet:
+                print(f"Device ready: id={device.id} ({device.name})")
+                print("=" * 60)
 
-    print("✅ Seeding completed successfully.")
+
+async def seed(session_maker=None) -> None:
+    print("=" * 60)
+    print("SEEDING VEHICLE GATE MONITORING SYSTEM")
+    print("=" * 60)
+    await ensure_baseline_data(session_maker=session_maker, quiet=False)
+    print("Seeding completed successfully.")
 
 
 if __name__ == "__main__":

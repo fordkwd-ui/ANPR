@@ -1,13 +1,10 @@
-"""Thread-safe latency tracker for p50 and p95 metrics over a 1-hour rolling window."""
 from collections import deque
 from datetime import datetime, timezone
 import math
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-
 class LatencyTracker:
-    """Stores ingestion & WebSocket latency samples over a rolling 1-hour window."""
 
     def __init__(self, max_seconds: int = 3600):
         self.max_seconds = max_seconds
@@ -20,14 +17,8 @@ class LatencyTracker:
         received_at: datetime,
         ws_sent_at: Optional[datetime] = None,
     ) -> None:
-        """
-        Records latency in milliseconds:
-        recv_latency_ms = (received_at - captured_at).total_seconds() * 1000
-        ws_latency_ms = (ws_sent_at - captured_at).total_seconds() * 1000 (if provided)
-        """
         now = datetime.now(timezone.utc).timestamp()
 
-        # Handle naive datetimes by assuming UTC
         if captured_at.tzinfo is None:
             captured_at = captured_at.replace(tzinfo=timezone.utc)
         if received_at.tzinfo is None:
@@ -64,7 +55,6 @@ class LatencyTracker:
         return float(d0 + d1)
 
     def get_metrics(self) -> Dict[str, Any]:
-        """Calculates p50 and p95 for received_at and ws_sent_at latencies."""
         now = datetime.now(timezone.utc).timestamp()
         with self._lock:
             self._prune_locked(now)
@@ -79,6 +69,5 @@ class LatencyTracker:
             "ws_to_captured_p50_ms": round(self._percentile(ws_latencies, 50), 2),
             "ws_to_captured_p95_ms": round(self._percentile(ws_latencies, 95), 2),
         }
-
 
 latency_tracker = LatencyTracker()

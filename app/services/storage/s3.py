@@ -1,4 +1,3 @@
-"""S3-compatible (AWS / MinIO) object storage driver."""
 import asyncio
 from typing import Optional
 import boto3
@@ -6,9 +5,7 @@ from botocore.client import Config
 from botocore.exceptions import ClientError
 from app.services.storage.base import StorageDriver
 
-
 class S3StorageDriver(StorageDriver):
-    """Storage driver for MinIO, AWS S3, or Cloudflare R2."""
 
     def __init__(
         self,
@@ -33,7 +30,6 @@ class S3StorageDriver(StorageDriver):
         self._ensure_bucket()
 
     def _ensure_bucket(self) -> None:
-        """Attempts to verify or create bucket, ignoring permission limits on read-only tokens."""
         try:
             self.client.head_bucket(Bucket=self.bucket_name)
         except Exception:
@@ -55,7 +51,6 @@ class S3StorageDriver(StorageDriver):
         return await asyncio.to_thread(_upload)
 
     async def get_url(self, object_key: str, expire_seconds: int = 3600) -> str:
-        # If a public CDN / Cloudflare R2 public URL is configured, use it directly
         if self.public_url:
             clean_key = object_key.lstrip("/")
             return f"{self.public_url}/{clean_key}"

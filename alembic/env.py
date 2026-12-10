@@ -1,11 +1,10 @@
-"""Async Alembic migration environment."""
 import asyncio
 from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 from app.config import get_settings
 from app.db.base import Base
-import app.models  # Registers all models
+import app.models
 
 config = context.config
 
@@ -14,17 +13,13 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-
 from app.db.session import get_async_database_url
-
 
 def get_url():
     settings = get_settings()
     return get_async_database_url(settings.DATABASE_URL)
 
-
 def run_migrations_offline() -> None:
-    """Run migrations in 'offline' mode."""
     url = get_url()
     context.configure(
         url=url,
@@ -36,15 +31,12 @@ def run_migrations_offline() -> None:
     with context.begin_transaction():
         context.run_migrations()
 
-
 def do_run_migrations(connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()
 
-
 async def run_async_migrations() -> None:
-    """Run migrations in 'online' mode with async engine."""
     url = get_url()
     connectable = create_async_engine(url)
 
@@ -53,11 +45,8 @@ async def run_async_migrations() -> None:
 
     await connectable.dispose()
 
-
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode."""
     asyncio.run(run_async_migrations())
-
 
 if context.is_offline_mode():
     run_migrations_offline()

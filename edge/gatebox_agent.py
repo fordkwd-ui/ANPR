@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""
-Production Edge Gate Box Adapter & Sender Agent.
-
-Runs on the physical Gate Box (Mini PC / Raspberry Pi / Jetson) at the forest checkpost.
-Architecture:
-  1. FastAPI listener on port 5000 receives Hikvision ANPR camera pushes.
-  2. Parses XML/JSON + multipart JPEG images.
-  3. Computes deterministic SHA-1 event_uid: SHA1("A|<captured_at>|<plate_raw>").
-  4. Queries Camera B tracker (YOLOv8 + ByteTrack) for matching cargo frame within ±3s.
-  5. Stores media locally on disk (under photos/) and enqueues to durable SQLite queue (queue.db).
-  6. Sends Stage 1 (small JSON) immediately, then Stage 2 (photos).
-  7. Background worker retries with backoff across 4G dropouts (zero data loss across power cuts).
-  8. Background heartbeat pings Camera A & B on TCP 554 and reports edge health every 30s.
-"""
 
 import argparse
 import asyncio
@@ -23,39 +9,52 @@ import os
 import shutil
 import socket
 import sqlite3
-import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import httpx
 import uvicorn
 
-# Configuration defaults
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PHOTOS_DIR = os.path.join(BASE_DIR, "photos")
 RAW_DIR = os.path.join(PHOTOS_DIR, "raw")
 DB_PATH = os.path.join(BASE_DIR, "queue.db")
 
+
+def _load_dotenv() -> None:
+    env_path = os.path.join(os.path.dirname(BASE_DIR), ".env")
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k:
+                os.environ.setdefault(k, v)
+
+
+_load_dotenv()
+
 os.makedirs(PHOTOS_DIR, exist_ok=True)
 os.makedirs(RAW_DIR, exist_ok=True)
 
-# Global runtime state
 CONFIG = {
-    "cloud_url": "http://localhost:8000/api/v1",
-    "api_key": "gate_key_DSxf-AxjAI8bWripHPjFqrv13oVsoolwxwDV_wTmpB4",
-    "camera_a_ip": "192.168.10.10",
-    "camera_b_ip": "192.168.10.11",
-    "camera_b_rtsp": "rtsp://admin:CameraPass2026@192.168.10.11:554/Streaming/Channels/102",
+    "cloud_url": os.getenv("CLOUD_URL", "http://localhost:8000/api/v1"),
+    "api_key": os.getenv("DEVICE_API_KEY", ""),
+    "camera_a_ip": os.getenv("CAMERA_A_IP", "192.168.10.10"),
+    "camera_b_ip": os.getenv("CAMERA_B_IP", "192.168.10.11"),
+    "camera_b_rtsp": os.getenv("CAMERA_B_RTSP_URL", ""),
     "enable_camera_b": False,
 }
 
-# ---------------------------------------------------------------------------
-# Durable SQLite Queue (survives sudden power cuts on edge mini PCs)
-# ---------------------------------------------------------------------------
 class DurableQueue:
     def __init__(self, db_path: str):
         self.db_path = db_path
@@ -123,12 +122,8 @@ class DurableQueue:
             cur = conn.execute("SELECT COUNT(*) FROM q WHERE status = 'pending'")
             return cur.fetchone()[0]
 
-
 queue = DurableQueue(DB_PATH)
 
-# ---------------------------------------------------------------------------
-# Camera B Tracker Integration (Ultralytics YOLOv8 + ByteTrack)
-# ---------------------------------------------------------------------------
 camera_b_tracker = None
 
 def init_camera_b():
@@ -139,22 +134,9 @@ def init_camera_b():
             camera_b_tracker = CameraBTracker(rtsp_url=CONFIG["camera_b_rtsp"], enabled=True)
             camera_b_tracker.start()
         except Exception as e:
-            print(f"⚠️ Could not start Camera B tracker: {e}")
+            print(f"Could not start Camera B tracker: {e}")
 
-# ---------------------------------------------------------------------------
-# Hikvision XML / JSON Parser
-# ---------------------------------------------------------------------------
 def parse_hikvision(form) -> dict:
-    """
-    Parses Hikvision ANPR camera HTTP push multipart payload.
-    Extracts:
-      - captured_at (ISO datetime with timezone)
-      - plate_raw (plate string)
-      - plate_conf (float 0.0 - 1.0)
-      - vehicle_type (truck, car, van, etc.)
-      - scene_jpeg (bytes or None)
-      - plate_jpeg (bytes or None)
-    """
     plate_raw = "UNKNOWN"
     plate_conf = 0.90
     vehicle_type = "truck"
@@ -162,20 +144,16 @@ def parse_hikvision(form) -> dict:
     plate_jpeg = None
     scene_jpeg = None
 
-    # Inspect all form keys
     for key, value in form.items():
         key_lower = key.lower()
 
-        # 1. XML notification payload
         if "xml" in key_lower or (hasattr(value, "filename") and value.filename and value.filename.endswith(".xml")):
             try:
                 raw_xml = value.file.read() if hasattr(value, "file") else str(value).encode("utf-8")
                 root = ET.fromstring(raw_xml)
 
-                # Hikvision XML schema elements
-                # Typically: <PlateResult><plateNumber>KA05MN4821</plateNumber><confidenceLevel>95</confidenceLevel>
                 for elem in root.iter():
-                    tag = elem.tag.split("}")[-1]  # Strip namespace
+                    tag = elem.tag.split("}")[-1]
                     text = (elem.text or "").strip()
                     if tag in ["plateNumber", "licensePlate", "plateText"] and text:
                         plate_raw = text
@@ -197,14 +175,12 @@ def parse_hikvision(form) -> dict:
                             vehicle_type = "van"
                     elif tag in ["dateTime", "captureTime", "eventTime"] and text:
                         try:
-                            # Normalize Hikvision format "2026-10-18T10:15:30.123+05:30"
                             captured_at = datetime.datetime.fromisoformat(text).isoformat()
                         except Exception:
                             pass
             except Exception as e:
-                print(f"⚠️ XML Parse warning: {e}")
+                print(f"XML Parse warning: {e}")
 
-        # 2. JSON notification payload
         elif "json" in key_lower:
             try:
                 raw_json = value.file.read() if hasattr(value, "file") else str(value)
@@ -217,9 +193,8 @@ def parse_hikvision(form) -> dict:
                 if "vehicleType" in pr:
                     vehicle_type = str(pr["vehicleType"]).lower()
             except Exception as e:
-                print(f"⚠️ JSON Parse warning: {e}")
+                print(f"JSON Parse warning: {e}")
 
-        # 3. Photo parts
         if hasattr(value, "filename") and value.filename:
             content = value.file.read() if hasattr(value, "file") else b""
             if any(k in key_lower for k in ["licenseplatepicture", "platepicture", "plate"]):
@@ -236,58 +211,38 @@ def parse_hikvision(form) -> dict:
         "plate_jpeg": plate_jpeg,
     }
 
-
 def save_media(ev: dict) -> Tuple[str, str]:
-    """Saves plate and scene photos to local disk on edge mini PC."""
     event_uid = ev["event_uid"]
-    plate_path = os.path.join(PHOTOS_DIR, f"{event_uid}_plate.jpg")
-    scene_path = os.path.join(PHOTOS_DIR, f"{event_uid}_scene.jpg")
+    plate_path = ""
+    scene_path = ""
 
     if ev.get("plate_jpeg"):
+        plate_path = os.path.join(PHOTOS_DIR, f"{event_uid}_plate.jpg")
         with open(plate_path, "wb") as f:
             f.write(ev["plate_jpeg"])
-    else:
-        # Create minimal 1x1 placeholder
-        with open(plate_path, "wb") as f:
-            f.write(b"\xff\xd8\xff\xd9")
 
     if ev.get("scene_jpeg"):
+        scene_path = os.path.join(PHOTOS_DIR, f"{event_uid}_scene.jpg")
         with open(scene_path, "wb") as f:
             f.write(ev["scene_jpeg"])
-    else:
-        with open(scene_path, "wb") as f:
-            f.write(b"\xff\xd8\xff\xd9")
 
     return plate_path, scene_path
 
-
-# ---------------------------------------------------------------------------
-# FastAPI Camera Listener on Gate Box (:5000)
-# ---------------------------------------------------------------------------
 app = FastAPI(title="Gate Box ANPR Edge Receiver")
-
 
 @app.post("/anpr/event")
 @app.post("/ISAPI/Event/notification/alertStream")
 @app.post("/")
 async def anpr_event(request: Request):
-    """
-    HTTP Push target for Camera A.
-    Returns 200 fast (< 25ms) so camera connection never times out.
-    """
     form = await request.form()
 
-    # 1. Parse fields
     ev = parse_hikvision(form)
 
-    # 2. Compute deterministic SHA-1 event_uid
-    # Format: SHA1("A|<captured_at>|<plate_raw>")
     uid_seed = f"A|{ev['captured_at']}|{ev['plate_raw']}"
     ev["event_uid"] = hashlib.sha1(uid_seed.encode("utf-8")).hexdigest()
 
-    # 3. Check Camera B tracker for matching cargo frame within ±3 seconds
     load_jpeg = None
-    load_type = "timber_logs"  # Default forest gate load or unknown
+    load_type = "timber_logs"
     load_conf = 0.88
 
     if camera_b_tracker:
@@ -298,11 +253,10 @@ async def anpr_event(request: Request):
                 load_jpeg, suggested_veh = b_match
                 if suggested_veh:
                     ev["vehicle_type"] = suggested_veh
-                print(f"🎯 Matched Camera B cargo frame to plate {ev['plate_raw']}!")
+                print(f"Matched Camera B cargo frame to plate {ev['plate_raw']}!")
         except Exception as e:
-            print(f"⚠️ Camera B match warning: {e}")
+            print(f"Camera B match warning: {e}")
 
-    # 4. Save photos to local disk
     plate_path, scene_path = save_media(ev)
     load_path = ""
     if load_jpeg:
@@ -310,7 +264,6 @@ async def anpr_event(request: Request):
         with open(load_path, "wb") as f:
             f.write(load_jpeg)
 
-    # 5. Enqueue Stage 1 (small JSON metadata)
     stage1_payload = {
         "event_uid": ev["event_uid"],
         "camera_id": "cam_a_anpr_4k",
@@ -324,7 +277,6 @@ async def anpr_event(request: Request):
     }
     queue.enqueue("event", ev["event_uid"], stage1_payload)
 
-    # 6. Enqueue Stage 2 (photos)
     stage2_payload = {
         "event_uid": ev["event_uid"],
         "plate_path": plate_path,
@@ -333,25 +285,15 @@ async def anpr_event(request: Request):
     }
     queue.enqueue("media", ev["event_uid"], stage2_payload)
 
-    print(f"📥 [CAMERA A PUSH] Plate: {ev['plate_raw']} | UID: {ev['event_uid'][:12]}... (Enqueued)")
+    print(f"[CAMERA A PUSH] Plate: {ev['plate_raw']} | UID: {ev['event_uid'][:12]}... (Enqueued)")
     return JSONResponse(content={"ok": True, "event_uid": ev["event_uid"]})
 
-
-# ---------------------------------------------------------------------------
-# Background Sender Loop: Durable Retry Worker
-# ---------------------------------------------------------------------------
 async def sender_worker():
-    """
-    Reads queue oldest-first.
-    Posts /events (reusing event_uid on retry).
-    Uploads media /detections/{id}/media.
-    On failure: waits with exponential backoff.
-    """
     client = httpx.AsyncClient(timeout=12.0)
     headers = {"X-API-Key": CONFIG["api_key"]}
     cloud_url = CONFIG["cloud_url"].rstrip("/")
 
-    print("🚀 Background sender worker running (watching queue.db)...")
+    print("Background sender worker running (watching queue.db)...")
 
     while True:
         items = queue.get_pending(limit=1)
@@ -368,19 +310,16 @@ async def sender_worker():
 
         try:
             if kind == "event":
-                # Stage 1: Send small JSON
                 r = await client.post(f"{cloud_url}/events", json=payload, headers=headers)
                 if r.status_code in [200, 201]:
                     detection = r.json()
                     detection_id = detection["id"]
                     serial = detection["day_serial"]
-                    print(f"✅ [CLOUD STAGE 1] Pass #{serial:03d} confirmed ({detection['plate']})")
+                    print(f"[CLOUD STAGE 1] Pass #{serial:03d} confirmed ({detection['plate']})")
 
-                    # Link detection_id to corresponding media item
                     queue.update_detection_id_for_uid(event_uid, detection_id)
                     queue.mark_done(item_id)
                 elif r.status_code == 409:
-                    # Idempotent repeat
                     detection = r.json()
                     queue.update_detection_id_for_uid(event_uid, detection["id"])
                     queue.mark_done(item_id)
@@ -388,10 +327,8 @@ async def sender_worker():
                     raise Exception(f"HTTP {r.status_code}: {r.text}")
 
             elif kind == "media":
-                # Stage 2: Send photos
                 detection_id = item["detection_id"]
                 if not detection_id:
-                    # Stage 1 hasn't resolved detection_id yet; retry in next iteration
                     await asyncio.sleep(1.0)
                     continue
 
@@ -413,12 +350,11 @@ async def sender_worker():
                         files=files,
                         headers=headers,
                     )
-                    # Close file handles
                     for _, f_tuple in files.items():
                         f_tuple[1].close()
 
                     if r.status_code == 200:
-                        print(f"✅ [CLOUD STAGE 2] Photos uploaded for detection {detection_id[:8]}...")
+                        print(f"[CLOUD STAGE 2] Photos uploaded for detection {detection_id[:8]}...")
                         queue.mark_done(item_id)
                     else:
                         raise Exception(f"HTTP {r.status_code}: {r.text}")
@@ -427,16 +363,11 @@ async def sender_worker():
 
         except Exception as e:
             backoff = min(60, 2 ** min(tries, 6))
-            print(f"⚠️ [4G SENDER RETRY] Item #{item_id} ({kind}) failed: {e}. Backoff {backoff}s...")
+            print(f"[4G SENDER RETRY] Item #{item_id} ({kind}) failed: {e}. Backoff {backoff}s...")
             queue.mark_retry(item_id, tries)
             await asyncio.sleep(backoff)
 
-
-# ---------------------------------------------------------------------------
-# Background Heartbeat: Camera Ping & Disk Health
-# ---------------------------------------------------------------------------
 def tcp_ok(host: str, port: int = 554, timeout: float = 1.5) -> bool:
-    """Verifies TCP reachability of camera RTSP port 554."""
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.close()
@@ -444,14 +375,12 @@ def tcp_ok(host: str, port: int = 554, timeout: float = 1.5) -> bool:
     except OSError:
         return False
 
-
 def heartbeat_thread():
-    """Reports camera connection states and edge disk usage every 30s."""
     client = httpx.Client(timeout=6.0)
     cloud_url = CONFIG["cloud_url"].rstrip("/")
     headers = {"X-API-Key": CONFIG["api_key"]}
 
-    print(f"💓 Heartbeat service active (probing Camera A={CONFIG['camera_a_ip']}, Camera B={CONFIG['camera_b_ip']})...")
+    print(f"Heartbeat service active (probing Camera A={CONFIG['camera_a_ip']}, Camera B={CONFIG['camera_b_ip']})...")
 
     while True:
         try:
@@ -476,17 +405,13 @@ def heartbeat_thread():
 
             r = client.post(f"{cloud_url}/heartbeat", json=payload, headers=headers)
             status_txt = "ONLINE" if r.status_code == 200 else f"HTTP {r.status_code}"
-            print(f"💓 [{datetime.datetime.now().strftime('%H:%M:%S')}] Heartbeat: CamA={'OK' if cam_a_ok else 'DOWN'} CamB={'OK' if cam_b_ok else 'DOWN'} Disk={disk_used_pct}% Queue={payload['queue_depth']} -> {status_txt}")
+            print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] Heartbeat: CamA={'OK'if cam_a_ok else 'DOWN'} CamB={'OK'if cam_b_ok else 'DOWN'} Disk={disk_used_pct}% Queue={payload['queue_depth']} -> {status_txt}")
 
         except Exception as e:
-            print(f"⚠️ Heartbeat network error: {e}")
+            print(f"Heartbeat network error: {e}")
 
         time.sleep(30)
 
-
-# ---------------------------------------------------------------------------
-# CLI & App Startup
-# ---------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description="Gate Box ANPR Edge Agent")
     parser.add_argument("--port", type=int, default=5000, help="Listen port for Camera A push (default: 5000)")
@@ -507,32 +432,27 @@ def main():
     CONFIG["camera_b_rtsp"] = args.cam_b_rtsp
     CONFIG["enable_camera_b"] = args.enable_cam_b
 
-    print("\n🌲 ===================================================")
-    print("🌲 FOREST GATE MONITORING — GATE BOX EDGE AGENT")
-    print("🌲 ===================================================")
-    print(f"📡 Camera A HTTP Push Port:  http://{args.host}:{args.port}/anpr/event")
-    print(f"🌐 Cloud Backend Target:     {CONFIG['cloud_url']}")
-    print(f"🔑 Device API Key:           {CONFIG['api_key'][:14]}... (GateBox Alpha)")
-    print(f"📹 Camera A IP (ANPR):       {CONFIG['camera_a_ip']}:554")
-    print(f"📹 Camera B IP (Cargo):      {CONFIG['camera_b_ip']}:554")
-    print(f"💾 Persistent Queue:         {DB_PATH}")
-    print(f"📁 Local Photos Cache:       {PHOTOS_DIR}")
+    print("\n ===================================================")
+    print("FOREST GATE MONITORING — GATE BOX EDGE AGENT")
+    print("===================================================")
+    print(f"Camera A HTTP Push Port: http://{args.host}:{args.port}/anpr/event")
+    print(f"Cloud Backend Target: {CONFIG['cloud_url']}")
+    print(f"Device API Key: {CONFIG['api_key'][:14]}... (GateBox Alpha)")
+    print(f"Camera A IP (ANPR): {CONFIG['camera_a_ip']}:554")
+    print(f"Camera B IP (Cargo): {CONFIG['camera_b_ip']}:554")
+    print(f"Persistent Queue: {DB_PATH}")
+    print(f"Local Photos Cache: {PHOTOS_DIR}")
     print("=" * 55 + "\n")
 
-    # 1. Start Camera B tracker if requested
     init_camera_b()
 
-    # 2. Start Heartbeat thread
     hb = threading.Thread(target=heartbeat_thread, daemon=True, name="HeartbeatThread")
     hb.start()
 
-    # 3. Start background sender loop in asyncio
     loop = asyncio.new_event_loop()
     threading.Thread(target=lambda: loop.run_until_complete(sender_worker()), daemon=True, name="SenderWorker").start()
 
-    # 4. Start FastAPI server for Camera A pushes
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
-
 
 if __name__ == "__main__":
     main()

@@ -1,4 +1,3 @@
-"""Database connection and async session management."""
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -8,12 +7,9 @@ from sqlalchemy.ext.asyncio import (
 )
 from app.config import get_settings
 
-
 import urllib.parse
 
-
 def get_async_database_url(url: str) -> str:
-    """Normalizes database URL to use async drivers and cleans asyncpg-incompatible query parameters."""
     if url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     elif url.startswith("postgres://"):
@@ -24,7 +20,6 @@ def get_async_database_url(url: str) -> str:
     if "postgresql+asyncpg://" in url and "?" in url:
         base_url, query_str = url.split("?", 1)
         params = urllib.parse.parse_qs(query_str)
-        # asyncpg does not accept psycopg2-specific parameters like 'sslmode' or 'channel_binding'
         new_params = {}
         for k, v in params.items():
             if k == "sslmode":
@@ -39,7 +34,6 @@ def get_async_database_url(url: str) -> str:
         url = f"{base_url}?{new_query}" if new_query else base_url
 
     return url
-
 
 settings = get_settings()
 db_url = get_async_database_url(settings.DATABASE_URL)
@@ -61,9 +55,7 @@ async_session_factory = async_sessionmaker(
     autoflush=False,
 )
 
-
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """Dependency for yielding an async database session."""
     async with async_session_factory() as session:
         try:
             yield session

@@ -1,9 +1,7 @@
-"""Daily counters for atomic, gap-free day_serial allocation."""
 from datetime import date
 from sqlalchemy import Date, ForeignKey, Integer, PrimaryKeyConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
-
 
 class DailyCounter(Base):
     __tablename__ = "daily_counters"

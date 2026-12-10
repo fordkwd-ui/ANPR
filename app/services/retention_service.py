@@ -1,4 +1,3 @@
-"""Media retention service: purges media objects older than MEDIA_RETENTION_DAYS."""
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Optional
@@ -10,7 +9,6 @@ from app.services.storage.base import StorageDriver
 
 logger = logging.getLogger(__name__)
 
-
 class RetentionService:
     @staticmethod
     async def purge_old_media(
@@ -18,12 +16,6 @@ class RetentionService:
         storage: StorageDriver,
         retention_days: Optional[int] = None,
     ) -> int:
-        """
-        Finds media objects older than retention_days (default 90 days),
-        deletes the underlying binary file from storage, and sets object_key to NULL.
-        The media database records and detection records are kept intact.
-        Returns count of purged media files.
-        """
         settings = get_settings()
         days = retention_days if retention_days is not None else settings.MEDIA_RETENTION_DAYS
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)

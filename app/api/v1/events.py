@@ -1,10 +1,12 @@
-import random
+import os
+import re
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from app.config import get_settings
 from app.core.dedupe import compute_detection_status
 from app.core.dependencies import get_current_actor, get_current_device
@@ -19,6 +21,7 @@ from app.models.detection import (
     Media,
     MediaKind,
     VehicleType,
+    normalize_vehicle_type,
 )
 from app.models.gate import Device, Gate
 from app.models.user import User
@@ -28,6 +31,72 @@ from app.services.storage import get_storage
 from app.services.storage.base import StorageDriver
 
 router = APIRouter(tags=["Gate Box Ingestion"])
+
+
+def _safe_key_part(value: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", (value or "").strip()).strip("._")
+    return cleaned or fallback
+
+
+def build_media_object_key(camera_id: str, event_id: str, image_name: str, ext: str = ".jpg") -> str:
+    cam_part = _safe_key_part(camera_id, "camera")
+    evt_part = _safe_key_part(event_id, "event")
+    clean_ext = ext if ext.startswith(".") else f".{ext}"
+    return f"{cam_part}/{evt_part}/{image_name}{clean_ext}"
+
+
+async def _upsert_media_record(
+    db: AsyncSession,
+    detection: Detection,
+    kind: MediaKind,
+    object_key: str,
+    bytes_saved: int,
+    now: datetime,
+) -> None:
+    media_stmt = select(Media).where(
+        Media.detection_id == detection.id,
+        Media.kind == kind,
+    )
+    media_res = await db.execute(media_stmt)
+    media_row = media_res.scalar_one_or_none()
+    if media_row:
+        media_row.object_key = object_key
+        media_row.bytes = bytes_saved
+    else:
+        db.add(
+            Media(
+                detection_id=detection.id,
+                kind=kind,
+                object_key=object_key,
+                bytes=bytes_saved,
+                created_at=now,
+            )
+        )
+    if kind == MediaKind.PLATE:
+        detection.plate_image_key = object_key
+    elif kind == MediaKind.SCENE:
+        detection.vehicle_image_key = object_key
+
+
+async def _build_signed_thumbnails(
+    detection: Detection,
+    storage: StorageDriver,
+    expire_seconds: int,
+) -> Dict[str, str]:
+    thumb_map: Dict[str, str] = {}
+    for m in detection.media:
+        if m.object_key:
+            url = await storage.get_url(m.object_key, expire_seconds=expire_seconds)
+            thumb_map[m.kind.value] = url
+            if m.kind == MediaKind.SCENE:
+                thumb_map["vehicle"] = url
+    if detection.plate_image_key and "plate" not in thumb_map:
+        thumb_map["plate"] = await storage.get_url(detection.plate_image_key, expire_seconds=expire_seconds)
+    if detection.vehicle_image_key and "vehicle" not in thumb_map:
+        url = await storage.get_url(detection.vehicle_image_key, expire_seconds=expire_seconds)
+        thumb_map["vehicle"] = url
+        thumb_map.setdefault("scene", url)
+    return thumb_map
 
 
 @router.post(
@@ -41,11 +110,6 @@ async def post_event(
     device: Device = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Stage 1 small JSON event from gate box.
-    Idempotent on event_uid (repeat returns same id, 200).
-    Normalizes plates, runs server-side dedupe (30s window), allocates gap-free day_serial.
-    """
     stmt = select(Gate).where(Gate.id == device.gate_id)
     result = await db.execute(stmt)
     gate = result.scalar_one()
@@ -53,7 +117,6 @@ async def post_event(
     detection, _ = await DetectionService.ingest_event(db, gate, payload)
     read_data = DetectionRead.model_validate(detection)
 
-    # Real-time WebSocket broadcast (<1s)
     from app.services.websocket import broadcaster
     await broadcaster.broadcast("detection.created", read_data.model_dump(mode="json"))
 
@@ -70,7 +133,7 @@ async def capture_event_photo(
     photo: UploadFile = File(..., description="High-resolution vehicle photo from mobile camera or edge camera"),
     cargo_photo: Optional[UploadFile] = File(None, description="Optional cargo bed or rear snapshot"),
     plate: Optional[str] = Form(None, description="Optional manual license plate number override"),
-    vehicle_type: Optional[str] = Form(None, description="Optional vehicle class (car, motorcycle, truck, bus, pickup)"),
+    vehicle_type: Optional[str] = Form(None, description="Optional vehicle class"),
     vehicle_color: Optional[str] = Form(None, description="Optional vehicle color"),
     load_type: Optional[str] = Form(None, description="Optional cargo classification"),
     speed_kph: Optional[float] = Form(0.0),
@@ -79,17 +142,8 @@ async def capture_event_photo(
     db: AsyncSession = Depends(get_db),
     storage: StorageDriver = Depends(get_storage),
 ):
-    """
-    Direct Photo Capture Endpoint for Mobile Officers & Live Camera Gate:
-    1. Ingests raw photo taken directly from phone camera or gate stream.
-    2. Auto-rotates image according to mobile EXIF data.
-    3. Runs neural OCR & vehicle analysis.
-    4. Slices 3 crisp evidentiary photos: Plate Crop, Full Scene, Cargo Bed.
-    5. Allocates official Daily Gate Pass Serial (#001, #002, etc.).
-    6. Persists media photos to Cloud Storage & Neon Postgres.
-    7. Broadcasts live updates via WebSockets in 0 seconds!
-    """
-    device, user = actor
+    settings = get_settings()
+    device, _user = actor
     gate_id = device.gate_id if device else 1
     stmt = select(Gate).where(Gate.id == gate_id)
     result = await db.execute(stmt)
@@ -109,7 +163,6 @@ async def capture_event_photo(
 
     cargo_bytes = await cargo_photo.read() if cargo_photo else None
 
-    # Run AI pipeline
     processed = process_mobile_photo_capture(
         photo_bytes=photo_bytes,
         user_plate=plate,
@@ -121,64 +174,54 @@ async def capture_event_photo(
 
     now = datetime.now(timezone.utc)
     event_uid = f"mob-{uuid.uuid4().hex[:12]}"
+    camera_id = "cam-mobile-1" if not device else "cam-edge"
 
     payload = EventCreate(
         event_uid=event_uid,
-        camera_id="cam-mobile-1" if not device else "cam-edge",
+        camera_id=camera_id,
         captured_at=now,
         plate_raw=processed["plate_raw"],
         plate_conf=processed["plate_conf"],
-        vehicle_type=processed["vehicle_type"],
+        vehicle_type=normalize_vehicle_type(processed["vehicle_type"].value if hasattr(processed["vehicle_type"], "value") else processed["vehicle_type"]),
+        vehicle_type_confidence=processed.get("vehicle_type_confidence"),
         vehicle_color=processed["vehicle_color"],
         load_type=processed["load_type"],
         load_conf=0.95,
         speed_kph=speed_kph or 0.0,
         direction=direction or "Ingress (Entry)",
         speed_reliability=1.0,
+        track_id=event_uid,
     )
 
-    # 1. Ingest event metadata and assign Day Serial
     detection, _ = await DetectionService.ingest_event(db, gate, payload)
 
-    # 2. Save the 3 evidentiary photos to storage
-    obj_key_plate = f"detections/{detection.id}/plate.jpg"
-    obj_key_scene = f"detections/{detection.id}/scene.jpg"
-    obj_key_cargo = f"detections/{detection.id}/cargo.jpg"
+    obj_key_plate = build_media_object_key(detection.camera_id, detection.event_uid, "plate", ".jpg")
+    obj_key_vehicle = build_media_object_key(detection.camera_id, detection.event_uid, "vehicle", ".jpg")
 
     b_plate = await storage.save_file(obj_key_plate, processed["plate_bytes"], "image/jpeg")
-    b_scene = await storage.save_file(obj_key_scene, processed["scene_bytes"], "image/jpeg")
-    b_cargo = await storage.save_file(obj_key_cargo, processed["cargo_bytes"], "image/jpeg")
+    b_scene = await storage.save_file(obj_key_vehicle, processed["scene_bytes"], "image/jpeg")
 
-    m_plate = Media(
-        detection_id=detection.id,
-        kind=MediaKind.PLATE,
-        object_key=obj_key_plate,
-        bytes=b_plate,
-        created_at=now,
-    )
-    m_scene = Media(
-        detection_id=detection.id,
-        kind=MediaKind.SCENE,
-        object_key=obj_key_scene,
-        bytes=b_scene,
-        created_at=now,
-    )
-    m_cargo = Media(
-        detection_id=detection.id,
-        kind=MediaKind.LOAD_THUMB,
-        object_key=obj_key_cargo,
-        bytes=b_cargo,
-        created_at=now,
-    )
-    db.add_all([m_plate, m_scene, m_cargo])
+    await _upsert_media_record(db, detection, MediaKind.PLATE, obj_key_plate, b_plate, now)
+    await _upsert_media_record(db, detection, MediaKind.SCENE, obj_key_vehicle, b_scene, now)
+
+    if cargo_bytes:
+        obj_key_cargo = build_media_object_key(detection.camera_id, detection.event_uid, "cargo", ".jpg")
+        b_cargo = await storage.save_file(obj_key_cargo, processed["cargo_bytes"], "image/jpeg")
+        await _upsert_media_record(db, detection, MediaKind.LOAD_THUMB, obj_key_cargo, b_cargo, now)
+
     detection.media_ready = True
     detection.updated_at = now
     await db.commit()
-    await db.refresh(detection)
+    res_det = await db.execute(
+        select(Detection).options(selectinload(Detection.media)).where(Detection.id == detection.id)
+    )
+    detection = res_det.scalar_one()
 
     read_data = DetectionRead.model_validate(detection)
+    read_data.thumbnails = await _build_signed_thumbnails(
+        detection, storage, settings.PRESIGNED_URL_EXPIRE_SECONDS
+    )
 
-    # 3. Real-time broadcast (< 100ms)
     from app.services.websocket import broadcaster
     await broadcaster.broadcast("detection.created", read_data.model_dump(mode="json"))
     await broadcaster.broadcast("detection.updated", read_data.model_dump(mode="json"))
@@ -199,14 +242,8 @@ async def post_simulate_event(
     db: AsyncSession = Depends(get_db),
     storage: StorageDriver = Depends(get_storage),
 ):
-    """
-    Simulates authentic gate crossings matching real-world checkpost captures.
-    Strictly follows zero-assumption policy:
-    - Vehicles at gate barrier stop: speed is locked to 0.0 km/h [STOPPED AT GATE].
-    - Two-wheelers and cars are never assigned fake commercial timber cargo.
-    - Attaches real high-resolution capture photos from gate_captures/ for plate crop, front, and back views.
-    """
     global _sim_cycle_index
+    settings = get_settings()
     stmt = select(Gate).limit(1)
     result = await db.execute(stmt)
     gate = result.scalar_one_or_none()
@@ -217,25 +254,11 @@ async def post_simulate_event(
         await db.commit()
         await db.refresh(gate)
 
-    # Authentic real-world vehicle profiles
     sample_profiles = [
-        {
-            "plate": "CG 07 CU 8073",
-            "vehicle_type": VehicleType.MOTORCYCLE,
-            "color": "black",
-            "make": "Honda",
-            "model": "Activa 6G",
-            "load_type": LoadType.EMPTY,
-            "load_conf": 1.0,
-            "speed_kph": 0.0,
-            "direction": "Stationary (Gate)",
-            "plate_file": "gate_captures/20261024_012933_CG07CU8073_1_plate.jpg",
-            "scene_file": "gate_captures/20261024_012933_CG07CU8073_2_vehicle.jpg",
-            "cargo_file": "gate_captures/20261024_012933_CG07CU8073_3_cargo.jpg",
-        },
         {
             "plate": "KA 05 MN 4821",
             "vehicle_type": VehicleType.TRUCK,
+            "vehicle_type_confidence": 0.94,
             "color": "yellow",
             "make": "Tata",
             "model": "Prima 4028.S",
@@ -243,50 +266,33 @@ async def post_simulate_event(
             "load_conf": 0.95,
             "speed_kph": 0.0,
             "direction": "Stationary (Gate)",
-            "plate_file": "gate_captures/20261022_191213_CG07AN8902_1_plate.jpg",
-            "scene_file": "gate_captures/20261022_191213_CG07AN8902_2_vehicle.jpg",
-            "cargo_file": "gate_captures/20261022_191213_CG07AN8902_3_cargo.jpg",
         },
         {
             "plate": "MH 12 AB 9988",
-            "vehicle_type": VehicleType.TRUCK,
-            "color": "white",
-            "make": "Ashok Leyland",
-            "model": "Ecomet 1215",
-            "load_type": LoadType.BAMBOO,
-            "load_conf": 0.92,
-            "speed_kph": 8.5,
-            "direction": "Ingress (Entry)",
-            "plate_file": "gate_captures/20261023_003400_CG07CU8073_1_plate.jpg",
-            "scene_file": "gate_captures/20261023_003400_CG07CU8073_2_vehicle.jpg",
-            "cargo_file": "gate_captures/20261023_003400_CG07CU8073_3_cargo.jpg",
-        },
-        {
-            "plate": "22 BH 9021 AA",
             "vehicle_type": VehicleType.CAR,
+            "vehicle_type_confidence": 0.95,
             "color": "silver",
             "make": "Toyota",
-            "model": "Innova Crysta",
+            "model": "Innova",
             "load_type": LoadType.EMPTY,
             "load_conf": 1.0,
             "speed_kph": 0.0,
             "direction": "Stationary (Gate)",
-            "plate_file": "gate_captures/20261024_011018_CG07CU8073_1_plate.jpg",
-            "scene_file": "gate_captures/20261024_011018_CG07CU8073_2_vehicle.jpg",
-            "cargo_file": "gate_captures/20261024_011018_CG07CU8073_3_cargo.jpg",
         },
     ]
 
     profile = sample_profiles[_sim_cycle_index % len(sample_profiles)]
     _sim_cycle_index += 1
+    sim_uid = f"sim-{uuid.uuid4()}"
 
     payload = EventCreate(
-        event_uid=f"sim-{uuid.uuid4()}",
+        event_uid=sim_uid,
         camera_id="cam_a_anpr_4k",
         captured_at=datetime.now(timezone.utc),
         plate_raw=profile["plate"],
         plate_conf=1.00,
         vehicle_type=profile["vehicle_type"],
+        vehicle_type_confidence=profile["vehicle_type_confidence"],
         vehicle_color=profile["color"],
         vehicle_make=profile["make"],
         vehicle_model=profile["model"],
@@ -295,43 +301,52 @@ async def post_simulate_event(
         speed_reliability=1.0,
         load_type=profile["load_type"],
         load_conf=profile["load_conf"],
+        track_id=sim_uid,
     )
 
     detection, _ = await DetectionService.ingest_event(db, gate, payload)
 
-    # Attach real evidence photographs if files exist on disk
-    import os
-    saved_media = False
-    for kind, key_name in [(MediaKind.PLATE, "plate_file"), (MediaKind.SCENE, "scene_file"), (MediaKind.LOAD_THUMB, "cargo_file")]:
-        fpath = profile.get(key_name)
-        if fpath and os.path.exists(fpath):
-            with open(fpath, "rb") as f:
-                img_bytes = f.read()
-            ext = os.path.splitext(fpath)[1] or ".jpg"
-            object_key = f"detections/{detection.id}/{kind.value}{ext}"
-            bytes_saved = await storage.save_file(object_key, img_bytes, "image/jpeg")
-            media = Media(
-                detection_id=detection.id,
-                kind=kind,
-                object_key=object_key,
-                bytes=bytes_saved,
-                created_at=datetime.now(timezone.utc),
-            )
-            db.add(media)
-            saved_media = True
-
-    if saved_media:
-        detection.media_ready = True
-        await db.commit()
-        await db.refresh(detection)
-
     read_data = DetectionRead.model_validate(detection)
+    read_data.thumbnails = await _build_signed_thumbnails(
+        detection, storage, settings.PRESIGNED_URL_EXPIRE_SECONDS
+    )
 
-    # Real-time WebSocket broadcast (<1s)
     from app.services.websocket import broadcaster
     await broadcaster.broadcast("detection.created", read_data.model_dump(mode="json"))
 
     return read_data
+
+
+def _parse_camera_xml(xml_text: str) -> Tuple[str, float]:
+    plate_raw = ""
+    speed_kph = 0.0
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(xml_text)
+        for elem in root.iter():
+            tag = elem.tag.lower()
+            if ("licenseplate" in tag or "platenumber" in tag or "plate" in tag) and elem.text:
+                plate_raw = elem.text.strip()
+            elif "speed" in tag and elem.text:
+                try:
+                    speed_kph = float(elem.text.strip())
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return plate_raw, speed_kph
+
+
+def _parse_camera_json(json_text: str) -> str:
+    try:
+        import json
+        j = json.loads(json_text)
+        for k in ("plate", "licensePlate", "PlateNumber", "plate_number"):
+            if k in j:
+                return str(j[k]).strip()
+    except Exception:
+        pass
+    return ""
 
 
 @router.post(
@@ -346,11 +361,7 @@ async def post_camera_push(
     db: AsyncSession = Depends(get_db),
     storage: StorageDriver = Depends(get_storage),
 ):
-    """
-    Direct Webhook ingestion for Smart ANPR Cameras (Hikvision ISAPI, Dahua WizMind, Uniview, Generic).
-    Parses XML, JSON, or multipart/form-data with attached JPEG snapshots.
-    Zero PC required at the physical gate!
-    """
+    settings = get_settings()
     stmt = select(Gate).where(Gate.id == device.gate_id)
     result = await db.execute(stmt)
     gate = result.scalar_one()
@@ -361,7 +372,7 @@ async def post_camera_push(
     plate_raw = ""
     plate_conf = 0.95
     speed_kph = 0.0
-    v_type = VehicleType.OTHER
+    v_type = VehicleType.UNKNOWN
     v_color = None
     plate_bytes = None
     scene_bytes = None
@@ -369,7 +380,7 @@ async def post_camera_push(
     if "multipart" in content_type or "form" in content_type:
         form = await request.form()
         for key, value in form.items():
-            if isinstance(value, UploadFile):
+            if hasattr(value, "read") and hasattr(value, "filename"):
                 fname = (value.filename or "").lower()
                 field = key.lower()
                 data = await value.read()
@@ -378,62 +389,32 @@ async def post_camera_push(
                 elif "scene" in field or "vehicle" in field or "detection" in field or fname.endswith((".jpg", ".jpeg", ".png")):
                     scene_bytes = data
                 elif fname.endswith(".xml") or "xml" in field:
-                    try:
-                        import xml.etree.ElementTree as ET
-                        root = ET.fromstring(data.decode("utf-8", errors="ignore"))
-                        for elem in root.iter():
-                            tag = elem.tag.lower()
-                            if ("licenseplate" in tag or "platenumber" in tag or "plate" in tag) and elem.text:
-                                plate_raw = elem.text.strip()
-                            elif "speed" in tag and elem.text:
-                                try:
-                                    speed_kph = float(elem.text.strip())
-                                except ValueError:
-                                    pass
-                    except Exception:
-                        pass
+                    parsed_plate, parsed_speed = _parse_camera_xml(data.decode("utf-8", errors="ignore"))
+                    if parsed_plate:
+                        plate_raw = parsed_plate
+                    if parsed_speed:
+                        speed_kph = parsed_speed
                 elif fname.endswith(".json") or "json" in field:
-                    try:
-                        import json
-                        j = json.loads(data.decode("utf-8", errors="ignore"))
-                        for k in ("plate", "licensePlate", "PlateNumber", "plate_number"):
-                            if k in j:
-                                plate_raw = str(j[k]).strip()
-                                break
-                    except Exception:
-                        pass
+                    parsed_plate = _parse_camera_json(data.decode("utf-8", errors="ignore"))
+                    if parsed_plate:
+                        plate_raw = parsed_plate
             elif isinstance(value, str):
                 val_str = value.strip()
                 if val_str.startswith("<"):
-                    try:
-                        import xml.etree.ElementTree as ET
-                        root = ET.fromstring(val_str)
-                        for elem in root.iter():
-                            tag = elem.tag.lower()
-                            if ("licenseplate" in tag or "platenumber" in tag or "plate" in tag) and elem.text:
-                                plate_raw = elem.text.strip()
-                            elif "speed" in tag and elem.text:
-                                try:
-                                    speed_kph = float(elem.text.strip())
-                                except ValueError:
-                                    pass
-                    except Exception:
-                        pass
+                    parsed_plate, parsed_speed = _parse_camera_xml(val_str)
+                    if parsed_plate:
+                        plate_raw = parsed_plate
+                    if parsed_speed:
+                        speed_kph = parsed_speed
                 elif val_str.startswith("{"):
-                    try:
-                        import json
-                        j = json.loads(val_str)
-                        for k in ("plate", "licensePlate", "PlateNumber", "plate_number"):
-                            if k in j:
-                                plate_raw = str(j[k]).strip()
-                                break
-                    except Exception:
-                        pass
+                    parsed_plate = _parse_camera_json(val_str)
+                    if parsed_plate:
+                        plate_raw = parsed_plate
     elif "json" in content_type:
         try:
             body = await request.json()
             if isinstance(body, dict):
-                for k in ("plate", "licensePlate", "PlateNumber", "plate_raw", "plate_number"):
+                for k in ("plate", "licensePlate", "PlateNumber", "plate_raw", "plate_number", "plate_text"):
                     if k in body:
                         plate_raw = str(body[k]).strip()
                         break
@@ -447,13 +428,15 @@ async def post_camera_push(
                         plate_conf = float(body["confidence"])
                     except (ValueError, TypeError):
                         pass
+                if "vehicle_type" in body:
+                    v_type = normalize_vehicle_type(body["vehicle_type"])
         except Exception:
             pass
 
     if not plate_raw or not validate_plate(normalize_plate(plate_raw)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Valid license plate is required. Zero-assumption policy strictly rejects missing or unverified plates.",
+            detail="Valid license plate is required.",
         )
 
     event_uid = f"cam-{uuid.uuid4().hex[:12]}"
@@ -472,39 +455,31 @@ async def post_camera_push(
 
     detection, _ = await DetectionService.ingest_event(db, gate, payload)
 
-    # Save media if attached
     saved_kinds = []
     if plate_bytes:
-        obj_key = f"detections/{detection.id}/plate.jpg"
+        obj_key = build_media_object_key(detection.camera_id, detection.event_uid, "plate", ".jpg")
         bytes_saved = await storage.save_file(obj_key, plate_bytes, "image/jpeg")
-        media = Media(
-            detection_id=detection.id,
-            kind=MediaKind.PLATE,
-            object_key=obj_key,
-            bytes=bytes_saved,
-            created_at=now,
-        )
-        db.add(media)
+        await _upsert_media_record(db, detection, MediaKind.PLATE, obj_key, bytes_saved, now)
         saved_kinds.append("plate")
     if scene_bytes:
-        obj_key = f"detections/{detection.id}/scene.jpg"
+        obj_key = build_media_object_key(detection.camera_id, detection.event_uid, "vehicle", ".jpg")
         bytes_saved = await storage.save_file(obj_key, scene_bytes, "image/jpeg")
-        media = Media(
-            detection_id=detection.id,
-            kind=MediaKind.SCENE,
-            object_key=obj_key,
-            bytes=bytes_saved,
-            created_at=now,
-        )
-        db.add(media)
-        saved_kinds.append("scene")
+        await _upsert_media_record(db, detection, MediaKind.SCENE, obj_key, bytes_saved, now)
+        saved_kinds.append("vehicle")
 
     if saved_kinds:
         detection.media_ready = True
         await db.commit()
-        await db.refresh(detection)
+        res_det = await db.execute(
+            select(Detection).options(selectinload(Detection.media)).where(Detection.id == detection.id)
+        )
+        detection = res_det.scalar_one()
 
     read_data = DetectionRead.model_validate(detection)
+    read_data.thumbnails = await _build_signed_thumbnails(
+        detection, storage, settings.PRESIGNED_URL_EXPIRE_SECONDS
+    )
+
     from app.services.websocket import broadcaster
     await broadcaster.broadcast("detection.created", read_data.model_dump(mode="json"))
 
@@ -517,8 +492,9 @@ async def post_camera_push(
     summary="Stage 2 Edge Multipart Media Upload",
 )
 async def upload_detection_media(
-    detection_id: uuid.UUID,
+    detection_id: str,
     plate: Optional[UploadFile] = File(None),
+    vehicle: Optional[UploadFile] = File(None),
     scene: Optional[UploadFile] = File(None),
     load_thumb: Optional[UploadFile] = File(None),
     load_full: Optional[UploadFile] = File(None),
@@ -526,23 +502,38 @@ async def upload_detection_media(
     db: AsyncSession = Depends(get_db),
     storage: StorageDriver = Depends(get_storage),
 ):
-    """
-    Stage 2 multipart upload: plate, scene, load_thumb, load_full (any subset).
-    Out-of-order safe: creates a placeholder if media arrives before stage 1 event.
-    Stores files, sets media_ready=True, and emits detection update.
-    """
+    settings = get_settings()
     now = datetime.now(timezone.utc)
-    stmt = select(Detection).where(Detection.id == detection_id)
+
+    parsed_uuid: Optional[uuid.UUID] = None
+    try:
+        parsed_uuid = uuid.UUID(detection_id)
+    except ValueError:
+        parsed_uuid = None
+
+    if parsed_uuid is not None:
+        stmt = (
+            select(Detection)
+            .options(selectinload(Detection.media))
+            .where((Detection.id == parsed_uuid) | (Detection.event_uid == detection_id))
+        )
+    else:
+        stmt = (
+            select(Detection)
+            .options(selectinload(Detection.media))
+            .where(Detection.event_uid == detection_id)
+        )
     result = await db.execute(stmt)
     detection = result.scalar_one_or_none()
 
     if not detection:
-        # Out-of-order safe placeholder
+        det_uuid = parsed_uuid or uuid.uuid4()
+        evt_uid = detection_id if parsed_uuid is None else f"pending-{det_uuid}"
         detection = Detection(
-            id=detection_id,
-            event_uid=f"pending-{detection_id}",
+            id=det_uuid,
+            event_uid=evt_uid,
             gate_id=device.gate_id,
-            camera_id="cam-edge",
+            camera_id=settings.CAMERA_ID,
             captured_at=now,
             received_at=now,
             day_serial=0,
@@ -550,72 +541,71 @@ async def upload_detection_media(
             plate="PENDING",
             plate_valid=False,
             plate_conf=0.0,
-            vehicle_type=VehicleType.OTHER,
+            vehicle_type=VehicleType.UNKNOWN,
             load_type=LoadType.UNKNOWN,
             load_conf=0.0,
             load_source=LoadSource.AUTO,
             status=DetectionStatus.NEEDS_REVIEW,
-            media_ready=True,
+            media_ready=False,
             raw_event={"placeholder": True},
         )
         db.add(detection)
         await db.flush()
 
+    vehicle_upload = vehicle or scene
     files_to_process = [
-        (plate, MediaKind.PLATE),
-        (scene, MediaKind.SCENE),
-        (load_thumb, MediaKind.LOAD_THUMB),
-        (load_full, MediaKind.LOAD_FULL),
+        (plate, MediaKind.PLATE, "plate"),
+        (vehicle_upload, MediaKind.SCENE, "vehicle"),
+        (load_thumb, MediaKind.LOAD_THUMB, "load_thumb"),
+        (load_full, MediaKind.LOAD_FULL, "load_full"),
     ]
 
     saved_kinds: List[str] = []
-    for upload_file, kind in files_to_process:
+    for upload_file, kind, image_name in files_to_process:
         if upload_file is not None:
             content = await upload_file.read()
             if content:
-                filename = upload_file.filename or f"{kind.value}.jpg"
-                object_key = f"detections/{detection_id}/{kind.value}_{filename}"
+                filename = upload_file.filename or f"{image_name}.jpg"
+                ext = os.path.splitext(filename)[1] or ".jpg"
+                object_key = build_media_object_key(detection.camera_id, detection.event_uid, image_name, ext)
                 content_type = upload_file.content_type or "image/jpeg"
                 bytes_saved = await storage.save_file(object_key, content, content_type)
+                await _upsert_media_record(db, detection, kind, object_key, bytes_saved, now)
+                saved_kinds.append(image_name)
 
-                # Upsert media record
-                media_stmt = select(Media).where(
-                    Media.detection_id == detection_id,
-                    Media.kind == kind,
-                )
-                media_res = await db.execute(media_stmt)
-                media_row = media_res.scalar_one_or_none()
-                if media_row:
-                    media_row.object_key = object_key
-                    media_row.bytes = bytes_saved
-                else:
-                    media_row = Media(
-                        detection_id=detection_id,
-                        kind=kind,
-                        object_key=object_key,
-                        bytes=bytes_saved,
-                        created_at=now,
-                    )
-                    db.add(media_row)
-                saved_kinds.append(kind.value)
-
-    detection.media_ready = True
+    if saved_kinds:
+        detection.media_ready = True
     detection.updated_at = now
     await db.commit()
-    await db.refresh(detection)
 
-    # Broadcast media update
+    res_det = await db.execute(
+        select(Detection).options(selectinload(Detection.media)).where(Detection.id == detection.id)
+    )
+    detection = res_det.scalar_one()
+
+    thumbnails = await _build_signed_thumbnails(
+        detection, storage, settings.PRESIGNED_URL_EXPIRE_SECONDS
+    )
+
     from app.services.websocket import broadcaster
     await broadcaster.broadcast("detection.updated", {
-        "id": str(detection_id),
-        "media_ready": True,
+        "id": str(detection.id),
+        "event_id": detection.event_uid,
+        "media_ready": detection.media_ready,
         "saved_media": saved_kinds,
+        "plate_image_key": detection.resolved_plate_image_key,
+        "vehicle_image_key": detection.resolved_vehicle_image_key,
+        "thumbnails": thumbnails,
     })
 
     return {
-        "detection_id": str(detection_id),
-        "media_ready": True,
+        "detection_id": str(detection.id),
+        "event_id": detection.event_uid,
+        "media_ready": detection.media_ready,
         "saved_media": saved_kinds,
+        "plate_image_key": detection.resolved_plate_image_key,
+        "vehicle_image_key": detection.resolved_vehicle_image_key,
+        "thumbnails": thumbnails,
     }
 
 
@@ -630,9 +620,8 @@ async def update_late_load(
     device: Device = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ):
-    """Late load classifier update (load_type, load_conf) from Camera B."""
     settings = get_settings()
-    stmt = select(Detection).where(Detection.id == detection_id)
+    stmt = select(Detection).options(selectinload(Detection.media)).where(Detection.id == detection_id)
     result = await db.execute(stmt)
     detection = result.scalar_one_or_none()
     if not detection:
@@ -655,4 +644,3 @@ async def update_late_load(
     await broadcaster.broadcast("detection.updated", read_data.model_dump(mode="json"))
 
     return read_data
-

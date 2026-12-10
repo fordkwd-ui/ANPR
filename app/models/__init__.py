@@ -1,4 +1,3 @@
-"""SQLAlchemy ORM models export."""
 from app.models.audit import AuditAction, AuditView
 from app.models.counter import DailyCounter
 from app.models.detection import Correction, Detection, Media

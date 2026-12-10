@@ -1,13 +1,8 @@
-/* ==========================================================================
-   STATE FOREST DEPARTMENT - AUTOMATED VEHICLE GATE MONITORING SYSTEM (AVGMS)
-   OFFICIAL GOVERNMENT COMMAND CENTER & FIELD SURVEILLANCE HUD
-   UI/UX Pro Max Clean Light Design System (Forest Department Official)
-   ========================================================================== */
-
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
 
 :root {
-  /* Government White / Light Canvas & Neutral Surfaces */
+  
   --gov-canvas: #F8FAFC;
   --gov-surface-0: #FFFFFF;
   --gov-surface-1: #FFFFFF;
@@ -15,27 +10,27 @@
   --gov-surface-hover: #F8FAFC;
   --gov-input: #FFFFFF;
 
-  /* Subtle, Authoritative Borders */
+  
   --gov-border-subtle: #E2E8F0;
   --gov-border-default: #CBD5E1;
   --gov-border-strong: #94A3B8;
   --gov-border-focus: #16A34A;
 
-  /* Typography Hierarchy */
+  
   --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
 
-  /* Official Forest Department Green Palette */
+  
   --forest-green-800: #14532D;
   --forest-green-700: #15803D;
   --forest-green-600: #16A34A;
   --forest-green-500: #22C55E;
-  --forest-green-400: #15803D; /* for icons & badges */
+  --forest-green-400: #15803D; 
   --forest-green-bg: #DCFCE7;
   --forest-green-border: #86EFAC;
   --forest-green-glow: 0 1px 3px rgba(22, 163, 74, 0.15);
 
-  /* Gold / Warning Palette */
+  
   --gov-gold-400: #B45309;
   --gov-gold-500: #D97706;
   --gov-gold-600: #F59E0B;
@@ -43,7 +38,7 @@
   --gov-gold-border: #FDE68A;
   --gov-gold-glow: 0 1px 3px rgba(217, 119, 6, 0.15);
 
-  /* Navy / Informational Telemetry */
+  
   --gov-navy-400: #0369A1;
   --gov-navy-500: #0284C7;
   --gov-navy-600: #0EA5E9;
@@ -52,7 +47,7 @@
   --gov-navy-border: #BAE6FD;
   --gov-navy-glow: 0 1px 3px rgba(2, 132, 199, 0.15);
 
-  /* Crimson / Security Alert */
+  
   --gov-crimson-400: #B91C1C;
   --gov-crimson-500: #DC2626;
   --gov-crimson-600: #EF4444;
@@ -60,14 +55,14 @@
   --gov-crimson-border: #FECACA;
   --gov-crimson-glow: 0 1px 3px rgba(220, 38, 38, 0.15);
 
-  /* High-Legibility Light Text Hierarchy */
-  --text-white: #0F172A; /* Inverted for clean light mode headings */
+  
+  --text-white: #0F172A; 
   --text-primary: #1E293B;
   --text-secondary: #475569;
   --text-muted: #64748B;
   --text-dim: #94A3B8;
 
-  /* Modern Sharp Radii */
+  
   --radius-xs: 4px;
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -75,7 +70,7 @@
   --radius-xl: 20px;
   --radius-full: 9999px;
 
-  /* Clean Editorial Shadows */
+  
   --shadow-subtle: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --shadow-card: 0 1px 3px 0 rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
   --shadow-card-hover: 0 4px 12px -2px rgba(0, 0, 0, 0.08), 0 2px 6px -2px rgba(0, 0, 0, 0.04);
@@ -83,36 +78,33 @@
   --shadow-modal: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
 }
 
-/* Base Styles */
-*, *::before, *::after {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: var(--gov-canvas);
+    color: var(--text-primary);
+    min-height: 100vh;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: 'cv02' 1, 'cv03' 1, 'cv04' 1, 'cv11' 1;
+    letter-spacing: -0.012em;
+    background-image:
+      radial-gradient(circle at 50% 0%, rgba(22, 163, 74, 0.03) 0%, transparent 60%),
+      linear-gradient(rgba(226, 232, 240, 0.35) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(226, 232, 240, 0.35) 1px, transparent 1px);
+    background-size: 100% 100%, 32px 32px, 32px 32px;
+  }
 }
 
-body {
-  font-family: var(--font-sans);
-  background-color: var(--gov-canvas);
-  color: var(--text-primary);
-  min-height: 100vh;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: 'cv02' 1, 'cv03' 1, 'cv04' 1, 'cv11' 1;
-  letter-spacing: -0.012em;
-  background-image: 
-    radial-gradient(circle at 50% 0%, rgba(22, 163, 74, 0.03) 0%, transparent 60%),
-    linear-gradient(rgba(226, 232, 240, 0.4) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(226, 232, 240, 0.4) 1px, transparent 1px);
-  background-size: 100% 100%, 32px 32px, 32px 32px;
-}
-
-/* Jitter-Free Monospace Alignment */
-.tabular-nums,
 .gov-kpi-number,
 .serial-stamp,
-.telemetry-pill-state,
-.telemetry-mono-stat,
 .hsrp-number,
 .gov-register-table td:nth-child(1),
 .gov-register-table td:nth-child(3),
@@ -121,7 +113,6 @@ body {
   font-feature-settings: 'tnum' 1, 'zero' 1;
 }
 
-/* Custom Clean Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -137,16 +128,12 @@ body {
   background: #94A3B8;
 }
 
-/* Main Container Layout */
 .gov-app-shell {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
 }
 
-/* ==========================================================================
-   TOP GOVERNMENT HEADER (Clean White, Non-Boxy, Official)
-   ========================================================================== */
 .gov-header {
   background: #FFFFFF;
   border-bottom: 1px solid var(--gov-border-subtle);
@@ -200,7 +187,6 @@ body {
   line-height: 1.1;
 }
 
-/* Top Bar Hardware & Telemetry Status Badges */
 .topbar-telemetry-cluster {
   display: flex;
   align-items: center;
@@ -260,7 +246,6 @@ body {
   border-color: var(--gov-border-default);
 }
 
-/* Nav Tabs in Header */
 .gov-nav-tabs {
   display: flex;
   align-items: center;
@@ -329,44 +314,11 @@ body {
   100% { transform: scale(0.9); opacity: 0.6; }
 }
 
-/* Header Action Controls */
 .gov-header-controls {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
-}
-
-/* Official Link Status Indicator */
-.gov-status-beacon {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.35rem 0.75rem;
-  border-radius: var(--radius-sm);
-  font-size: 0.725rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  border: 1px solid transparent;
-  transition: all 180ms ease;
-}
-
-.gov-status-beacon.active {
-  background: var(--forest-green-bg);
-  color: var(--forest-green-700);
-  border-color: var(--forest-green-border);
-}
-
-.gov-status-beacon.connecting {
-  background: var(--gov-gold-bg);
-  color: var(--gov-gold-400);
-  border-color: var(--gov-gold-border);
-}
-
-.gov-status-beacon.offline {
-  background: var(--gov-crimson-bg);
-  color: var(--gov-crimson-400);
-  border-color: var(--gov-crimson-border);
 }
 
 .beacon-dot {
@@ -386,7 +338,6 @@ body {
   100% { opacity: 0.5; transform: scale(0.85); }
 }
 
-/* Official Action Buttons */
 .btn-gov {
   display: inline-flex;
   align-items: center;
@@ -461,7 +412,6 @@ body {
   color: var(--text-primary);
 }
 
-/* Shift Officer Badge */
 .gov-operator-tag {
   display: flex;
   align-items: center;
@@ -485,11 +435,6 @@ body {
   justify-content: center;
 }
 
-.operator-credentials {
-  display: flex;
-  flex-direction: column;
-}
-
 .operator-username {
   font-size: 0.78rem;
   font-weight: 700;
@@ -497,15 +442,6 @@ body {
   line-height: 1.1;
 }
 
-.operator-role-title {
-  font-size: 0.65rem;
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-/* ==========================================================================
-   4 TOP KPI METRICS (Clean White Reference Style)
-   ========================================================================== */
 .gov-kpi-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -591,7 +527,6 @@ body {
   flex-shrink: 0;
 }
 
-/* KPI Warning State */
 .gov-kpi-card.kpi-warning {
   border-color: #FDE68A;
   background: #FFFCF5;
@@ -602,68 +537,6 @@ body {
   box-shadow: 0 0 0 1px #D97706, var(--shadow-card);
 }
 
-/* ==========================================================================
-   TELEMETRY & HARDWARE STATUS STRIP
-   ========================================================================== */
-.gov-telemetry-banner {
-  background: #FFFFFF;
-  border: 1px solid var(--gov-border-subtle);
-  border-radius: var(--radius-md);
-  margin: 0.75rem 2rem;
-  padding: 0.65rem 1.25rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  box-shadow: var(--shadow-subtle);
-  flex-wrap: wrap;
-}
-
-.telemetry-items-cluster {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-  flex-wrap: wrap;
-}
-
-.telemetry-node-item {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.telemetry-pill-state {
-  padding: 0.15rem 0.45rem;
-  border-radius: var(--radius-xs);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.telemetry-pill-state.ok {
-  background: var(--forest-green-bg);
-  color: var(--forest-green-700);
-}
-
-.telemetry-pill-state.fault {
-  background: #F1F5F9;
-  color: var(--text-muted);
-}
-
-.telemetry-mono-stat {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-/* ==========================================================================
-   TOOLBAR & FILTERS
-   ========================================================================== */
 .gov-toolbar {
   margin: 0.5rem 2rem;
   display: flex;
@@ -768,7 +641,6 @@ body {
   box-shadow: var(--shadow-subtle);
 }
 
-/* Active filter chip bar */
 .gov-active-filters-bar {
   margin: 0.25rem 2rem 0.5rem 2rem;
 }
@@ -825,9 +697,6 @@ body {
   text-decoration: underline;
 }
 
-/* ==========================================================================
-   OFFICIAL REGISTER TABLE
-   ========================================================================== */
 .gov-register-container {
   margin: 0.5rem 2rem 2rem 2rem;
   background: #FFFFFF;
@@ -884,7 +753,6 @@ body {
   100% { background-color: transparent; }
 }
 
-/* Pass Serial Number */
 .serial-stamp {
   font-family: var(--font-mono);
   font-weight: 700;
@@ -896,9 +764,6 @@ body {
   display: inline-block;
 }
 
-/* ==========================================================================
-   AUTHENTIC INDIAN HSRP PLATE (High-Legibility)
-   ========================================================================== */
 .hsrp-plate {
   display: inline-flex;
   align-items: center;
@@ -952,7 +817,6 @@ body {
   white-space: nowrap;
 }
 
-/* Registration Column: Actual Camera Plate Photo Crop + Extracted Text */
 .plate-identity-cell {
   display: flex;
   align-items: center;
@@ -1055,7 +919,6 @@ body {
   text-decoration: underline;
 }
 
-/* Speed pills */
 .speed-pill {
   display: inline-flex;
   align-items: center;
@@ -1073,7 +936,6 @@ body {
   color: #0284C7;
 }
 
-/* Cargo badges */
 .cargo-passenger-badge {
   color: var(--text-muted);
   font-size: 0.78rem;
@@ -1085,7 +947,6 @@ body {
   color: #0F172A;
 }
 
-/* Evidence Dual Thumbs (Front & Back Photos) */
 .evidence-dual-thumbs {
   display: flex;
   align-items: center;
@@ -1131,49 +992,6 @@ body {
   margin-top: 2px;
 }
 
-/* ANPR Confidence Pill */
-.anpr-conf-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.2rem 0.55rem;
-  border-radius: var(--radius-full);
-  font-size: 0.72rem;
-  font-weight: 700;
-  font-family: var(--font-mono);
-}
-
-.anpr-conf-pill.high {
-  background: var(--forest-green-bg);
-  color: var(--forest-green-700);
-}
-
-.anpr-conf-pill.med {
-  background: var(--gov-gold-bg);
-  color: var(--gov-gold-400);
-}
-
-.anpr-conf-pill.low {
-  background: var(--gov-crimson-bg);
-  color: var(--gov-crimson-400);
-}
-
-/* Speed / Direction Indicator */
-.gate-speed-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.gate-speed-tag.stopped {
-  color: var(--forest-green-700);
-  font-weight: 700;
-}
-
-/* Clearance Badges */
 .clearance-badge {
   display: inline-flex;
   align-items: center;
@@ -1204,9 +1022,6 @@ body {
   border: 1px solid var(--gov-navy-border);
 }
 
-/* ==========================================================================
-   CARDS VIEW GRID
-   ========================================================================== */
 .gov-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
@@ -1290,9 +1105,6 @@ body {
   padding-top: 0.75rem;
 }
 
-/* ==========================================================================
-   SECOND PAGE: FOOTAGE & DATE ARCHIVES
-   ========================================================================== */
 .archive-view-shell {
   padding: 1.25rem 2rem 2.5rem 2rem;
   display: flex;
@@ -1350,7 +1162,6 @@ body {
   color: #0F172A;
 }
 
-/* Presets quick pills on archive page */
 .archive-presets-strip {
   display: flex;
   align-items: center;
@@ -1382,7 +1193,6 @@ body {
   box-shadow: 0 1px 3px rgba(21, 128, 61, 0.25);
 }
 
-/* Archive Range Totals Summary */
 .archive-totals-strip {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -1431,9 +1241,6 @@ body {
   color: var(--text-muted);
 }
 
-/* ==========================================================================
-   SCHEDULE DATE COMPONENT STYLES (User Requested Component)
-   ========================================================================== */
 .schedule-date-modal-card {
   width: 100%;
   max-width: 820px;
@@ -1792,9 +1599,6 @@ body {
   background: #14532D;
 }
 
-/* ==========================================================================
-   PAGINATION5 COMPONENT STYLES (User Requested Component)
-   ========================================================================== */
 .pagination-container {
   display: flex;
   justify-content: center;
@@ -1869,9 +1673,6 @@ body {
   font-weight: 700;
 }
 
-/* ==========================================================================
-   MODAL WINDOWS & DOSSIER VIEWER (Clean Light Style)
-   ========================================================================== */
 .gov-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1910,15 +1711,6 @@ body {
   background: #F8FAFC;
 }
 
-.gov-modal-title {
-  font-size: 1rem;
-  font-weight: 700;
-  color: #0F172A;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .gov-modal-body {
   padding: 1.5rem;
   overflow-y: auto;
@@ -1937,7 +1729,6 @@ body {
   gap: 0.75rem;
 }
 
-/* 3-Photo Evidentiary Dossier Grid */
 .dossier-photos-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -2012,7 +1803,6 @@ body {
   font-weight: 500;
 }
 
-/* Toast alert */
 .gov-toast {
   position: fixed;
   bottom: 1.5rem;
@@ -2036,7 +1826,6 @@ body {
   to { transform: translateY(0); opacity: 1; }
 }
 
-/* Video recordings modal */
 .cctv-recordings-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -2067,10 +1856,6 @@ body {
   border-color: #16A34A;
   background: #F0FDF4;
 }
-
-/* ==========================================================================
-   OFFICIAL RESTRICTED ACCESS LOGIN PORTAL & STAFF MANAGEMENT
-   ========================================================================== */
 
 .gov-login-portal-backdrop {
   min-height: 100vh;
@@ -2270,7 +2055,6 @@ body {
   line-height: 1.45;
 }
 
-/* Officer Credentials Quick Reference Box */
 .gov-credentials-hint-box {
   margin-top: 1rem;
   padding: 0.75rem 0.85rem;
@@ -2298,7 +2082,6 @@ body {
   font-size: 0.7rem;
 }
 
-/* User Management Modal Styles */
 .gov-users-table {
   width: 100%;
   border-collapse: collapse;
@@ -2335,9 +2118,6 @@ body {
 .gov-role-pill.reviewer { background: #DCFCE7; color: #166534; }
 .gov-role-pill.viewer { background: #E0F2FE; color: #075985; }
 
-/* ==========================================================================
-   MOBILE CAMERA & REAL-TIME PHOTO CAPTURE MODAL
-   ========================================================================== */
 .camera-viewfinder-box {
   position: relative;
   width: 100%;
@@ -2449,5 +2229,4 @@ body {
   border: 1px solid var(--gov-border-subtle);
   background: #000;
 }
-
 

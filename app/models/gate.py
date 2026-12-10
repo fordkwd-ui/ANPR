@@ -1,10 +1,8 @@
-"""Gate and Device models."""
 from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy import DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
-
 
 class Gate(Base):
     __tablename__ = "gates"
@@ -19,7 +17,6 @@ class Gate(Base):
     )
 
     devices: Mapped[list["Device"]] = relationship("Device", back_populates="gate", cascade="all, delete-orphan")
-
 
 class Device(Base):
     __tablename__ = "devices"

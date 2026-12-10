@@ -1,4 +1,3 @@
-"""Heartbeat telemetry ingestion and health monitoring endpoints."""
 from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, Depends, status
@@ -13,17 +12,12 @@ from app.schemas.health import DeviceHealthStatus, HealthSummaryResponse, Heartb
 
 router = APIRouter(tags=["Health & Telemetry"])
 
-
 @router.post("/heartbeat", status_code=status.HTTP_200_OK)
 async def post_heartbeat(
     payload: HeartbeatCreate,
     device: Device = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Heartbeat sent by gate box every 30s.
-    Logs telemetry, updates last_seen_at, and broadcasts health status.
-    """
     now = datetime.now(timezone.utc)
     health_log = Health(
         device_id=device.id,
@@ -52,16 +46,11 @@ async def post_heartbeat(
 
     return {"status": "ok"}
 
-
 @router.get("/health/status", response_model=HealthSummaryResponse)
 async def get_health_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Returns online/offline status for all gate devices.
-    Device is online if last_seen_at is within the last 90 seconds.
-    """
     now = datetime.now(timezone.utc)
     devices_stmt = select(Device).order_by(Device.id)
     devices = (await db.execute(devices_stmt)).scalars().all()
@@ -76,7 +65,6 @@ async def get_health_status(
             delta = (now - last_seen).total_seconds()
             is_online = delta < 90.0
 
-        # Fetch latest health record
         h_stmt = (
             select(Health)
             .where(Health.device_id == dev.id)

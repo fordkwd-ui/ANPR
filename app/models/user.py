@@ -1,4 +1,3 @@
-"""User model and roles."""
 import enum
 from datetime import datetime, timezone
 from typing import Optional
@@ -6,12 +5,10 @@ from sqlalchemy import Boolean, DateTime, Enum, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
-
 class UserRole(str, enum.Enum):
     VIEWER = "viewer"
     REVIEWER = "reviewer"
     ADMIN = "admin"
-
 
 class User(Base):
     __tablename__ = "users"

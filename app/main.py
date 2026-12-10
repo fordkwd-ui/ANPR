@@ -1,32 +1,52 @@
 from pathlib import Path
+from typing import AsyncGenerator, Optional
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from app.config import get_settings
+from app.core.security import decode_token, verify_media_signature
 from app.logging_config import request_id_ctx, setup_logging
 from app.services.storage import get_storage
 from app.services.storage.local import LocalStorageDriver
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifespan context."""
     settings = get_settings()
     setup_logging(debug=settings.DEBUG)
-    # Ensure storage driver is initialized
     get_storage()
-    # Start background WebSocket ping loop
+    from app.scripts.seed import ensure_baseline_data
+    await ensure_baseline_data(quiet=True)
     from app.services.websocket import broadcaster
     broadcaster.start_background_tasks()
     yield
     broadcaster.stop_background_tasks()
 
+def _is_media_authorized(
+    file_path: str,
+    exp: Optional[int],
+    sig: Optional[str],
+    authorization: Optional[str],
+    token: Optional[str],
+) -> bool:
+    if exp is not None and sig:
+        if verify_media_signature(file_path, exp, sig):
+            return True
+    raw_jwt = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_jwt = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_jwt = token
+    if raw_jwt:
+        try:
+            payload = decode_token(raw_jwt)
+            return payload.get("type") == "access"
+        except Exception:
+            return False
+    return False
 
 def create_app() -> FastAPI:
-    """Builds and configures the FastAPI application."""
     settings = get_settings()
 
     app = FastAPI(
@@ -38,7 +58,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # CORS Middleware
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
@@ -47,7 +66,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Request ID and Timing Middleware
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next) -> Response:
         req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
@@ -59,13 +77,11 @@ def create_app() -> FastAPI:
         finally:
             request_id_ctx.reset(token)
 
-    # Mount API v1 Routers
     from app.api.v1.router import v1_router
     from app.api.ws import router as ws_router
     app.include_router(v1_router)
     app.include_router(ws_router)
 
-    # Health check endpoints
     @app.get("/health", tags=["System"])
     @app.get(f"{settings.API_V1_PREFIX}/ping", tags=["System"])
     async def health_check():
@@ -75,16 +91,27 @@ def create_app() -> FastAPI:
             "version": "0.1.0",
         }
 
-    # Serve media files in local storage mode
     @app.api_route(f"{settings.API_V1_PREFIX}/media/{{file_path:path}}", methods=["GET", "HEAD"], tags=["Media"])
-    async def get_local_media(file_path: str):
+    async def get_local_media(
+        file_path: str,
+        exp: Optional[int] = Query(None),
+        sig: Optional[str] = Query(None),
+        token: Optional[str] = Query(None),
+        authorization: Optional[str] = Header(None),
+    ):
+        if not _is_media_authorized(file_path, exp, sig, authorization, token):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized media access"})
+
         storage = get_storage()
         if isinstance(storage, LocalStorageDriver):
-            path = storage._resolve_path(file_path)
+            try:
+                path = storage._resolve_path(file_path)
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid media path"})
+
             if path.is_file():
                 return FileResponse(path)
 
-            # Check if requested as detection/{id}/{kind}
             if file_path.startswith("detection/"):
                 parts = file_path.split("/")
                 if len(parts) >= 3:
@@ -95,21 +122,8 @@ def create_app() -> FastAPI:
                             if candidate.is_file():
                                 return FileResponse(candidate)
 
-            # Fallback check for sample captures during development
-            sample_dir = Path(__file__).resolve().parent.parent / "gate_captures"
-            if sample_dir.is_dir():
-                for candidate in sample_dir.glob("*.jpg"):
-                    if "plate" in file_path and "_1_plate" in candidate.name:
-                        return FileResponse(candidate)
-                    if "scene" in file_path and "_2_vehicle" in candidate.name:
-                        return FileResponse(candidate)
-                    if "load" in file_path and "_3_cargo" in candidate.name:
-                        return FileResponse(candidate)
-
         return JSONResponse(status_code=404, content={"detail": "Media not found"})
 
-    # Serve built React frontend SPA if dist exists
-    from pathlib import Path
     dist_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"
     if dist_dir.is_dir():
         from starlette.staticfiles import StaticFiles
@@ -133,6 +147,5 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=404, content={"detail": "Frontend index not found"})
 
     return app
-
 
 app = create_app()

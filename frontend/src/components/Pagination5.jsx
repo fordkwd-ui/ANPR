@@ -10,7 +10,6 @@ export const Pagination5 = ({
 }) => {
   if (totalPages <= 1) return null;
 
-  // Generate page numbers to display
   const pages = [];
   const maxButtons = 5;
   let startPage = Math.max(1, currentPage - Math.floor(maxButtons / 2));
@@ -26,7 +25,6 @@ export const Pagination5 = ({
   return (
     <nav aria-label="Pagination Navigation" className={cn('pagination-container', className)}>
       <ul className="pagination-content">
-        {/* Previous Button */}
         <li className="pagination-item">
           <button
             type="button"
@@ -43,7 +41,6 @@ export const Pagination5 = ({
           </button>
         </li>
 
-        {/* Page Numbers */}
         {pages.map((page) => {
           const isActive = page === currentPage;
           return (
@@ -63,7 +60,6 @@ export const Pagination5 = ({
           );
         })}
 
-        {/* Next Button */}
         <li className="pagination-item">
           <button
             type="button"

@@ -1,14 +1,11 @@
-"""Storage service factory."""
 from functools import lru_cache
 from app.config import get_settings
 from app.services.storage.base import StorageDriver
 from app.services.storage.local import LocalStorageDriver
 from app.services.storage.s3 import S3StorageDriver
 
-
 @lru_cache()
 def get_storage() -> StorageDriver:
-    """Returns configured storage driver (S3 or Local)."""
     settings = get_settings()
     if settings.STORAGE_DRIVER == "s3":
         return S3StorageDriver(

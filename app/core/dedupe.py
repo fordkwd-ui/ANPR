@@ -1,4 +1,3 @@
-"""Deduplication and detection status evaluation rules."""
 from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy import select
@@ -6,18 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.models.detection import Detection, DetectionStatus, LoadType, VehicleType
 
-
 def compute_detection_status(
     plate_valid: bool,
     plate_conf: float,
     load_conf: float,
     settings: Settings,
 ) -> DetectionStatus:
-    """
-    Evaluates status:
-    'needs_review' when load_conf < 0.60, or plate_valid is false, or plate_conf < 0.85;
-    else 'verified'.
-    """
     if not plate_valid:
         return DetectionStatus.NEEDS_REVIEW
     if plate_conf < settings.CONF_THRESHOLD_PLATE:
@@ -25,7 +18,6 @@ def compute_detection_status(
     if load_conf < settings.CONF_THRESHOLD_LOAD:
         return DetectionStatus.NEEDS_REVIEW
     return DetectionStatus.VERIFIED
-
 
 async def find_dedupe_match(
     db: AsyncSession,
@@ -35,9 +27,6 @@ async def find_dedupe_match(
     captured_at: datetime,
     window_seconds: int = 30,
 ) -> Optional[Detection]:
-    """
-    Finds existing detection for the same plate + camera within window_seconds.
-    """
     if not normalized_plate:
         return None
 
@@ -59,7 +48,6 @@ async def find_dedupe_match(
     result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
-
 def merge_detections(
     target: Detection,
     plate_raw: str,
@@ -72,9 +60,6 @@ def merge_detections(
     load_conf: float,
     settings: Settings,
 ) -> Detection:
-    """
-    Merges higher-confidence values into target detection.
-    """
     if plate_conf > target.plate_conf:
         target.plate_conf = plate_conf
         target.plate_raw = plate_raw
@@ -91,7 +76,6 @@ def merge_detections(
     if vehicle_color and not target.vehicle_color:
         target.vehicle_color = vehicle_color
 
-    # Re-evaluate status
     target.status = compute_detection_status(
         plate_valid=target.plate_valid,
         plate_conf=target.plate_conf,

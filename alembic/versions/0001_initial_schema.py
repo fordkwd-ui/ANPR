@@ -1,28 +1,17 @@
-"""Initial schema with pg_trgm, gates, devices, detections, media, corrections, counters, health, audit
-
-Revision ID: 0001_initial_schema
-Revises:
-Create Date: 2026-10-18 14:00:00.000000
-
-"""
 from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
 
 revision: str = "0001_initial_schema"
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-
 def upgrade() -> None:
-    # 0. Enable pg_trgm extension if on PostgreSQL
     bind = op.get_bind()
     if bind.dialect.name == "postgresql":
         op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
 
-    # 1. Gates table
     op.create_table(
         "gates",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -32,7 +21,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    # 2. Devices table
     op.create_table(
         "devices",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -46,7 +34,6 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_devices_api_key_hash"), "devices", ["api_key_hash"], unique=False)
 
-    # 3. Users table
     op.create_table(
         "users",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -61,7 +48,6 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_users_username"), "users", ["username"], unique=True)
 
-    # 4. Daily Counters table
     op.create_table(
         "daily_counters",
         sa.Column("gate_id", sa.Integer(), nullable=False),
@@ -71,7 +57,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("gate_id", "local_date", name="pk_daily_counters"),
     )
 
-    # 5. Detections table
     op.create_table(
         "detections",
         sa.Column("id", sa.UUID(), nullable=False),
@@ -104,11 +89,9 @@ def upgrade() -> None:
     op.create_index("ix_detections_captured_at_desc", "detections", [sa.text("captured_at DESC")], unique=False)
     op.create_index("ix_detections_veh_load", "detections", ["vehicle_type", "load_type"], unique=False)
 
-    # GIN trigram index on plate in PostgreSQL
     if bind.dialect.name == "postgresql":
         op.execute("CREATE INDEX IF NOT EXISTS ix_detections_plate_trgm ON detections USING gin (plate gin_trgm_ops);")
 
-    # 6. Media table
     op.create_table(
         "media",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -122,7 +105,6 @@ def upgrade() -> None:
     )
     op.create_index("ix_media_detection_id", "media", ["detection_id"], unique=False)
 
-    # 7. Corrections table
     op.create_table(
         "corrections",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -138,7 +120,6 @@ def upgrade() -> None:
     )
     op.create_index("ix_corrections_detection_id", "corrections", ["detection_id"], unique=False)
 
-    # 8. Health table
     op.create_table(
         "health",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -155,7 +136,6 @@ def upgrade() -> None:
     )
     op.create_index("ix_health_device_id", "health", ["device_id"], unique=False)
 
-    # 9. Audit Views table
     op.create_table(
         "audit_views",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -168,7 +148,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_audit_views_detection_id", "audit_views", ["detection_id"], unique=False)
-
 
 def downgrade() -> None:
     bind = op.get_bind()

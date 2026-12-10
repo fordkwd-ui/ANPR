@@ -1,4 +1,3 @@
-"""Authentication endpoints: login, refresh, logout, profile."""
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 import jwt
@@ -18,10 +17,8 @@ from app.schemas.auth import LoginRequest, RefreshTokenRequest, TokenResponse, U
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
-
 @router.post("/login", response_model=TokenResponse)
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
-    """Authenticates user with username & password. Enforces 5-attempt lockout for 15m."""
     settings = get_settings()
     now = datetime.now(timezone.utc)
 
@@ -35,7 +32,6 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="Invalid username or password",
         )
 
-    # Check lockout
     if user.locked_until:
         locked_until = user.locked_until
         if locked_until.tzinfo is None:
@@ -47,7 +43,6 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
                 detail=f"Account is locked due to too many failed attempts. Try again in {remaining_seconds} seconds.",
             )
 
-    # Check password
     if not verify_password(payload.password, user.password_hash):
         user.failed_logins += 1
         if user.failed_logins >= settings.MAX_FAILED_LOGINS:
@@ -64,7 +59,6 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="User account is deactivated",
         )
 
-    # Successful login -> reset lockout
     user.failed_logins = 0
     user.locked_until = None
     await db.commit()
@@ -86,10 +80,8 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
         user=UserRead.model_validate(user),
     )
 
-
 @router.post("/refresh")
 async def refresh_token(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
-    """Exchanges a valid refresh token for a new access token."""
     try:
         data = decode_token(payload.refresh_token)
         if data.get("type") != "refresh":
@@ -130,14 +122,10 @@ async def refresh_token(payload: RefreshTokenRequest, db: AsyncSession = Depends
         "token_type": "bearer",
     }
 
-
 @router.post("/logout")
 async def logout(current_user: User = Depends(get_current_user)):
-    """Logout endpoint."""
     return {"message": "Logged out successfully"}
-
 
 @router.get("/me", response_model=UserRead)
 async def get_me(current_user: User = Depends(get_current_user)):
-    """Returns profile of currently authenticated user."""
     return UserRead.model_validate(current_user)

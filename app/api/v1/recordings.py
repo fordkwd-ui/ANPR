@@ -1,13 +1,8 @@
-"""
-24/7 CCTV Continuous Recording Archive API endpoints.
-Enables browsing, streaming, and downloading segmented MP4 recordings stored on disk.
-"""
-
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -16,20 +11,14 @@ router = APIRouter(prefix="/recordings", tags=["recordings"])
 
 RECORDINGS_DIR = Path("./recordings").resolve()
 
-
 @router.get("", response_model=Dict[str, Any])
 def list_recordings() -> Dict[str, Any]:
-    """
-    Lists all 24/7 continuous video recording segments on disk.
-    Sorted by newest first.
-    """
     if not RECORDINGS_DIR.exists():
         return {"total_count": 0, "total_size_mb": 0.0, "recordings": []}
 
     recordings = []
     total_bytes = 0
 
-    # Directory layout: ./recordings/<YYYY-MM-DD>/<HH-MM-SS>.mp4 or subfolders
     for root, _, files in os.walk(RECORDINGS_DIR):
         for f in files:
             if f.endswith(".mp4") and not f.startswith("."):
@@ -56,7 +45,6 @@ def list_recordings() -> Dict[str, Any]:
                 except Exception:
                     continue
 
-    # Newest first
     recordings.sort(key=lambda r: r["modified_at"], reverse=True)
 
     return {
@@ -65,13 +53,10 @@ def list_recordings() -> Dict[str, Any]:
         "recordings": recordings,
     }
 
-
 @router.get("/stream/{full_rel_path:path}")
 def stream_recording(full_rel_path: str, download: bool = Query(False)) -> FileResponse:
-    """Streams or downloads an MP4 recording file."""
     target = (RECORDINGS_DIR / full_rel_path).resolve()
 
-    # Path traversal protection
     if not str(target).startswith(str(RECORDINGS_DIR)) or not target.exists():
         raise HTTPException(status_code=404, detail="Recording segment not found")
 

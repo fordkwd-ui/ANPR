@@ -1,4 +1,3 @@
-"""Audit view and export logging model."""
 import enum
 import uuid
 from datetime import datetime, timezone
@@ -7,11 +6,9 @@ from sqlalchemy import DateTime, Enum, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
-
 class AuditAction(str, enum.Enum):
     VIEW = "view"
     EXPORT = "export"
-
 
 class AuditView(Base):
     __tablename__ = "audit_views"

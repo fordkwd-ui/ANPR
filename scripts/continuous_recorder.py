@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""
-24/7 Continuous HDD Video Recorder for Gate Camera.
-
-Runs as a background thread alongside the ANPR detection pipeline.
-Writes video segments to disk in configurable durations (default: 10-minute chunks).
-Automatically handles segment rotation and optional oldest-first disk cleanup
-when HDD free space falls below a configurable threshold.
-
-Usage (standalone):
-    python scripts/continuous_recorder.py --src 0 --dir /mnt/hdd/recordings
-
-Usage (integrated, via edge_camera_gateway.py --record):
-    python scripts/edge_camera_gateway.py --camera rtsp://... --record
-"""
 
 import argparse
 import datetime
@@ -23,37 +9,7 @@ import threading
 import time
 from typing import Optional
 
-
 class ContinuousHDDRecorder:
-    """
-    Writes a continuous 24/7 video recording from any OpenCV-compatible source
-    or direct frame feed to segmented .mp4 files on a local HDD / SSD.
-
-    Segment layout on disk:
-        <recordings_dir>/
-            YYYY-MM-DD/
-                HH-MM-SS_HH-MM-SS.mp4   (start–end timestamps)
-                ...
-
-    Parameters
-    ----------
-    src : str | int | None
-        Camera source — RTSP URL or USB integer index.
-        Set to None for direct frame ingestion via `write_frame(frame)`.
-    recordings_dir : str
-        Absolute path to the directory that will receive video segments.
-        Created automatically if it does not exist.
-    segment_minutes : int
-        Duration of each recording segment in minutes (default 10).
-    fps : float
-        Frames-per-second for the output encoder (default 25).
-    codec : str
-        Four-character FourCC codec code (default "mp4v").
-    min_free_gb : float
-        Minimum free disk space in GiB to maintain.
-    enabled : bool
-        Master switch — set False to create a no-op recorder.
-    """
 
     def __init__(
         self,
@@ -79,14 +35,9 @@ class ContinuousHDDRecorder:
         self._lock = threading.Lock()
         self._frame_queue: queue.Queue = queue.Queue(maxsize=120)
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
     def start(self):
-        """Start the background recording thread."""
         if not self.enabled:
-            print("ℹ️  [Recorder] 24/7 HDD recording is disabled (pass --record to enable).")
+            print("[Recorder] 24/7 HDD recording is disabled (pass --record to enable).")
             return
 
         os.makedirs(self.recordings_dir, exist_ok=True)
@@ -98,20 +49,18 @@ class ContinuousHDDRecorder:
             name="ContinuousHDDRecorder",
         )
         self._thread.start()
-        print(f"🎬 [Recorder] 24/7 HDD recording STARTED → {self.recordings_dir}")
+        print(f"[Recorder] 24/7 HDD recording STARTED → {self.recordings_dir}")
         print(f"   Mode           : {'Direct In-Memory Frame Feed' if self.src is None else f'Stream Capture ({self.src})'}")
         print(f"   Segment length : {self.segment_minutes} min")
         print(f"   Min free space : {self.min_free_gb:.1f} GiB (auto-purge oldest if below)")
 
     def stop(self):
-        """Signal the recording thread to stop and wait for it to finish."""
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)
-        print("🛑 [Recorder] 24/7 HDD recording stopped.")
+        print("[Recorder] 24/7 HDD recording stopped.")
 
     def write_frame(self, frame):
-        """Thread-safe non-blocking write of a frame to the recording queue."""
         if not self.enabled or not self._running or frame is None:
             return
         try:
@@ -126,21 +75,11 @@ class ContinuousHDDRecorder:
             except queue.Full:
                 pass
 
-    def current_segment(self) -> Optional[str]:
-        """Return the path of the file currently being written (thread-safe)."""
-        with self._lock:
-            return self._current_segment_path
-
-    # ------------------------------------------------------------------
-    # Internal implementation
-    # ------------------------------------------------------------------
-
     def _queue_record_loop(self):
-        """Queue-based recording loop — writes frames passed via write_frame()."""
         try:
             import cv2
         except ImportError:
-            print("❌ [Recorder] OpenCV not installed. Run: pip install opencv-python")
+            print("[Recorder] OpenCV not installed. Run: pip install opencv-python")
             return
 
         fourcc = cv2.VideoWriter_fourcc(*self.codec)
@@ -166,17 +105,16 @@ class ContinuousHDDRecorder:
                     writer = None
 
             now = time.time()
-            # Segment rotation
             if writer is None or (now - segment_start_time) >= segment_duration_s:
                 if writer is not None:
                     writer.release()
-                    print(f"   ✂️  Segment saved: {self._current_segment_path}")
+                    print(f"Segment saved: {self._current_segment_path}")
 
                 self._ensure_free_space()
                 seg_path = self._new_segment_path()
                 writer = cv2.VideoWriter(seg_path, fourcc, self.fps, (width, height))
                 if not writer.isOpened():
-                    print(f"❌ [Recorder] VideoWriter failed for {seg_path}.")
+                    print(f"[Recorder] VideoWriter failed for {seg_path}.")
                     writer = None
                     time.sleep(1.0)
                     continue
@@ -184,7 +122,7 @@ class ContinuousHDDRecorder:
                 with self._lock:
                     self._current_segment_path = seg_path
                 segment_start_time = now
-                print(f"🎥 [Recorder] New segment: {os.path.basename(seg_path)}")
+                print(f"[Recorder] New segment: {os.path.basename(seg_path)}")
 
             if writer is not None:
                 writer.write(frame)
@@ -193,11 +131,10 @@ class ContinuousHDDRecorder:
             writer.release()
 
     def _record_loop(self):
-        """Main recording loop — reconnects automatically on stream failure."""
         try:
             import cv2
         except ImportError:
-            print("❌ [Recorder] OpenCV not installed. Run: pip install opencv-python")
+            print("[Recorder] OpenCV not installed. Run: pip install opencv-python")
             return
 
         while self._running:
@@ -206,11 +143,10 @@ class ContinuousHDDRecorder:
                 cap = cv2.VideoCapture(src_val)
 
                 if not cap.isOpened():
-                    print(f"⚠️  [Recorder] Cannot open source '{self.src}'. Retrying in 10s…")
+                    print(f"[Recorder] Cannot open source '{self.src}'. Retrying in 10s…")
                     time.sleep(10)
                     continue
 
-                # Use camera-reported FPS when available and sane
                 cam_fps = cap.get(cv2.CAP_PROP_FPS)
                 if 5.0 < cam_fps <= 120.0:
                     self.fps = cam_fps
@@ -223,30 +159,27 @@ class ContinuousHDDRecorder:
                 segment_start_time: float = 0.0
                 segment_duration_s  = self.segment_minutes * 60.0
 
-                print(f"✅ [Recorder] Stream opened: {width}×{height} @ {self.fps:.1f} FPS")
+                print(f"[Recorder] Stream opened: {width}×{height} @ {self.fps:.1f} FPS")
 
                 while self._running:
                     ret, frame = cap.read()
                     if not ret or frame is None:
-                        print("⚠️  [Recorder] Frame read failed. Reconnecting…")
-                        break  # exit inner loop → reconnect
+                        print("[Recorder] Frame read failed. Reconnecting…")
+                        break
 
                     now = time.time()
 
-                    # --- Segment rotation ---
                     if writer is None or (now - segment_start_time) >= segment_duration_s:
                         if writer is not None:
                             writer.release()
-                            print(f"   ✂️  Segment saved: {self._current_segment_path}")
+                            print(f"Segment saved: {self._current_segment_path}")
 
-                        # Free-space guard before starting a new file
                         self._ensure_free_space()
 
                         seg_path = self._new_segment_path()
                         writer = cv2.VideoWriter(seg_path, fourcc, self.fps, (width, height))
                         if not writer.isOpened():
-                            print(f"❌ [Recorder] VideoWriter failed for {seg_path}. "
-                                  "Check codec / permissions.")
+                            print(f"[Recorder] VideoWriter failed for {seg_path}. "                                  "Check codec / permissions.")
                             writer = None
                             time.sleep(5)
                             continue
@@ -254,23 +187,21 @@ class ContinuousHDDRecorder:
                         with self._lock:
                             self._current_segment_path = seg_path
                         segment_start_time = now
-                        print(f"🎥 [Recorder] New segment: {os.path.basename(seg_path)}")
+                        print(f"[Recorder] New segment: {os.path.basename(seg_path)}")
 
                     if writer is not None:
                         writer.write(frame)
 
-                # Release resources before reconnect
                 if writer is not None:
                     writer.release()
                     writer = None
                 cap.release()
 
             except Exception as exc:
-                print(f"❌ [Recorder] Unexpected error: {exc}. Retrying in 10s…")
+                print(f"[Recorder] Unexpected error: {exc}. Retrying in 10s…")
                 time.sleep(10)
 
     def _new_segment_path(self) -> str:
-        """Build the file path for a new recording segment."""
         now = datetime.datetime.now()
         day_dir = os.path.join(self.recordings_dir, now.strftime("%Y-%m-%d"))
         os.makedirs(day_dir, exist_ok=True)
@@ -278,10 +209,6 @@ class ContinuousHDDRecorder:
         return os.path.join(day_dir, filename)
 
     def _ensure_free_space(self):
-        """
-        Delete the oldest recording segment when free disk space is below min_free_gb.
-        Continues deleting until enough space is freed or no segments remain.
-        """
         if self.min_free_gb <= 0:
             return
 
@@ -298,18 +225,17 @@ class ContinuousHDDRecorder:
 
             oldest = self._find_oldest_segment()
             if oldest is None:
-                print("⚠️  [Recorder] Disk full but no segments found to delete!")
+                print("[Recorder] Disk full but no segments found to delete!")
                 return
 
             try:
                 os.remove(oldest)
-                print(f"🗑️  [Recorder] Disk space low — deleted oldest segment: {oldest}")
+                print(f"[Recorder] Disk space low — deleted oldest segment: {oldest}")
             except OSError as exc:
-                print(f"⚠️  [Recorder] Could not delete {oldest}: {exc}")
+                print(f"[Recorder] Could not delete {oldest}: {exc}")
                 return
 
     def _find_oldest_segment(self) -> Optional[str]:
-        """Return the absolute path of the oldest .mp4 segment, or None."""
         oldest_path = None
         oldest_mtime = float("inf")
 
@@ -318,7 +244,6 @@ class ContinuousHDDRecorder:
                 for fn in files:
                     if fn.endswith(".mp4"):
                         fp = os.path.join(root, fn)
-                        # Skip the file currently being written
                         with self._lock:
                             if fp == self._current_segment_path:
                                 continue
@@ -330,11 +255,6 @@ class ContinuousHDDRecorder:
             pass
 
         return oldest_path
-
-
-# ---------------------------------------------------------------------------
-# Standalone entry-point (for testing the recorder independently)
-# ---------------------------------------------------------------------------
 
 def main():
     parser = argparse.ArgumentParser(
@@ -385,8 +305,7 @@ def main():
             time.sleep(1)
     except KeyboardInterrupt:
         recorder.stop()
-        print("👋 Recording stopped.")
-
+        print("Recording stopped.")
 
 if __name__ == "__main__":
     main()

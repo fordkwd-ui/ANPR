@@ -1,29 +1,19 @@
-"""
-Mobile & Edge Camera Photo Ingestion, Auto-Orientation, Neural OCR & Crop Pipeline.
-Handles:
-  1. Auto-rotation via EXIF metadata (crucial for photos snapped on mobile phones).
-  2. Neural / OCR plate extraction with Apple Vision on macOS, Tesseract if present, or regex discovery.
-  3. Evidentiary crop extraction: (Plate Crop, Full Scene Overview, Cargo Bed).
-  4. Non-failing fallback: even if OCR is uncertain, generates a clean PASS-XXXX record so no evidence is lost.
-"""
-
 import io
-import math
 import random
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Optional, Tuple
+
 try:
     from PIL import Image, ImageOps
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
 
-from app.core.plate import normalize_plate, validate_plate
-from app.models.detection import LoadType, VehicleType
+from app.core.plate import fix_optical_plate_confusion, normalize_plate, validate_plate
+from app.models.detection import LoadType, VehicleType, normalize_vehicle_type
 
 
 def _run_apple_vision_ocr(image_rgb) -> list[tuple[str, float, tuple[int, int, int, int]]]:
-    """Runs Apple Vision text recognition on macOS if available."""
     try:
         import Cocoa, Quartz, Vision
         buf = io.BytesIO()
@@ -59,7 +49,6 @@ def _run_apple_vision_ocr(image_rgb) -> list[tuple[str, float, tuple[int, int, i
 
 
 def _run_tesseract_ocr(image_rgb) -> list[tuple[str, float, tuple[int, int, int, int]]]:
-    """Runs Tesseract OCR if installed on Linux / Docker."""
     try:
         import pytesseract
         data = pytesseract.image_to_data(image_rgb, output_type=pytesseract.Output.DICT)
@@ -83,6 +72,74 @@ def _run_tesseract_ocr(image_rgb) -> list[tuple[str, float, tuple[int, int, int,
         return []
 
 
+def _extract_candidate_from_tokens(
+    ocr_results: list[tuple[str, float, tuple[int, int, int, int]]],
+) -> Tuple[Optional[str], float, Optional[Tuple[int, int, int, int]], bool]:
+    for text, conf, bbox in ocr_results:
+        cleaned = re.sub(r"[^A-Z0-9]", "", text)
+        if len(cleaned) >= 8:
+            fixed = fix_optical_plate_confusion(cleaned)
+            norm = normalize_plate(fixed)
+            if validate_plate(norm):
+                has_noise = bool(re.search(r"[^A-Z0-9.\- ]", text))
+                return norm, max(conf, 0.92), bbox, has_noise
+
+    if len(ocr_results) >= 2:
+        filtered = [
+            (r[0], re.sub(r"[^A-Z0-9]", "", r[0]), r[1], r[2])
+            for r in ocr_results
+        ]
+        filtered = [
+            x for x in filtered
+            if len(x[1]) >= 2 and x[1] not in {"IND", "INDIA", "IN"}
+        ]
+        for i in range(len(filtered)):
+            for j in range(i + 1, min(len(filtered), i + 4)):
+                comb = filtered[i][1] + filtered[j][1]
+                fixed = fix_optical_plate_confusion(comb)
+                norm = normalize_plate(fixed)
+                if validate_plate(norm):
+                    conf = round(max(0.90, min(filtered[i][2], filtered[j][2])), 3)
+                    b1, b2 = filtered[i][3], filtered[j][3]
+                    union_box = (
+                        min(b1[0], b2[0]),
+                        min(b1[1], b2[1]),
+                        max(b1[2], b2[2]),
+                        max(b1[3], b2[3]),
+                    )
+                    has_noise = bool(
+                        re.search(r"[^A-Z0-9.\- ]", filtered[i][0])
+                        or re.search(r"[^A-Z0-9.\- ]", filtered[j][0])
+                    )
+                    return norm, conf, union_box, has_noise
+
+    return None, 0.0, None, False
+
+
+def _detect_primary_vehicle(img_rgb) -> Optional[dict]:
+    try:
+        import cv2
+        import numpy as np
+        from edge.vehicle_tracker_adapter import RealVehicleDetector
+    except Exception:
+        return None
+
+    bgr = cv2.cvtColor(np.array(img_rgb), cv2.COLOR_RGB2BGR)
+    detector = getattr(_detect_primary_vehicle, "_detector", None)
+    if detector is None:
+        detector = RealVehicleDetector()
+        _detect_primary_vehicle._detector = detector
+
+    dets = detector.detect(bgr, min_conf=0.35)
+    if not dets:
+        return None
+    best = max(
+        dets,
+        key=lambda d: max(1, (d["bbox"][2] - d["bbox"][0]) * (d["bbox"][3] - d["bbox"][1])) * (0.5 + d.get("conf", 0.0)),
+    )
+    return best
+
+
 def process_mobile_photo_capture(
     photo_bytes: bytes,
     user_plate: Optional[str] = None,
@@ -91,19 +148,16 @@ def process_mobile_photo_capture(
     user_load_type: Optional[str] = None,
     user_color: Optional[str] = None,
 ) -> dict:
-    """
-    Takes raw image bytes captured from a mobile phone camera or uploaded photo.
-    Returns extracted plate, confidence, validation flag, vehicle type, and the 3 evidentiary JPEG crops.
-    """
     if not HAS_PIL:
         p_raw = user_plate or f"PASS-{random.randint(1000, 9999)}"
-        v_type = VehicleType(user_vehicle_type) if user_vehicle_type in [v.value for v in VehicleType] else VehicleType.CAR
+        v_type = normalize_vehicle_type(user_vehicle_type)
         l_type = LoadType(user_load_type) if user_load_type in [l.value for l in LoadType] else LoadType.EMPTY
         return {
             "plate_raw": p_raw,
             "plate_conf": 0.85,
             "plate_valid": validate_plate(normalize_plate(p_raw)),
             "vehicle_type": v_type,
+            "vehicle_type_confidence": None,
             "vehicle_color": user_color or "white",
             "load_type": l_type,
             "plate_bytes": photo_bytes,
@@ -111,7 +165,6 @@ def process_mobile_photo_capture(
             "cargo_bytes": cargo_bytes or photo_bytes,
         }
 
-    # 1. Load and transpose orientation based on EXIF (prevents sideways phone photos)
     raw_img = Image.open(io.BytesIO(photo_bytes)).convert("RGB")
     try:
         img = ImageOps.exif_transpose(raw_img)
@@ -119,57 +172,49 @@ def process_mobile_photo_capture(
         img = raw_img
 
     w, h = img.size
-
-    # Resize massive camera photos (> 2560px) to balance 4G bandwidth with high resolution
     max_dim = 2560
     if max(w, h) > max_dim:
         scale = max_dim / float(max(w, h))
         img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
         w, h = img.size
 
+    veh_det = _detect_primary_vehicle(img)
+
     detected_plate = None
     detected_conf = 0.0
     detected_bbox = None
 
-    # If user provided a plate explicitly, use it
     if user_plate and user_plate.strip():
         cleaned_up = user_plate.strip().upper()
-        norm = normalize_plate(cleaned_up)
-        detected_plate = norm
+        detected_plate = normalize_plate(cleaned_up)
         detected_conf = 0.99
     else:
-        # 2. Run OCR engines
         ocr_results = _run_apple_vision_ocr(img)
         if not ocr_results:
             ocr_results = _run_tesseract_ocr(img)
 
-        # Inspect results for valid Indian plate patterns
-        for text, conf, bbox in ocr_results:
-            cleaned = re.sub(r"[^A-Z0-9]", "", text)
-            if len(cleaned) >= 8:
-                norm = normalize_plate(cleaned)
-                if validate_plate(norm):
-                    detected_plate = norm
-                    detected_conf = max(conf, 0.92)
-                    detected_bbox = bbox
-                    break
+        detected_plate, detected_conf, detected_bbox, has_noise = _extract_candidate_from_tokens(ocr_results)
 
-        # Check multi-line combinations (e.g. CG07 / CU8073)
-        if not detected_plate and len(ocr_results) >= 2:
-            tokens = [re.sub(r"[^A-Z0-9]", "", r[0]) for r in ocr_results if len(re.sub(r"[^A-Z0-9]", "", r[0])) >= 2]
-            for i in range(len(tokens)):
-                for j in range(i + 1, min(len(tokens), i + 4)):
-                    comb = tokens[i] + tokens[j]
-                    norm = normalize_plate(comb)
-                    if validate_plate(norm):
-                        detected_plate = norm
-                        detected_conf = 0.95
-                        detected_bbox = ocr_results[i][2]
-                        break
-                if detected_plate:
-                    break
+        if detected_bbox and has_noise:
+            bx1, by1, bx2, by2 = detected_bbox
+            pad_x = max(8, int((bx2 - bx1) * 0.25))
+            pad_y = max(8, int((by2 - by1) * 0.25))
+            zx1 = max(0, bx1 - pad_x)
+            zy1 = max(0, by1 - pad_y)
+            zx2 = min(w, bx2 + pad_x)
+            zy2 = min(h, by2 + pad_y)
+            if zx2 > zx1 and zy2 > zy1:
+                zoom_crop = img.crop((zx1, zy1, zx2, zy2))
+                zoom_img = zoom_crop.resize(
+                    (max(1, zoom_crop.width * 3), max(1, zoom_crop.height * 3)),
+                    Image.Resampling.BICUBIC,
+                )
+                zoom_ocr = _run_apple_vision_ocr(zoom_img) or _run_tesseract_ocr(zoom_img)
+                z_plate, z_conf, _, z_noise = _extract_candidate_from_tokens(zoom_ocr)
+                if z_plate and not z_noise:
+                    detected_plate = z_plate
+                    detected_conf = max(detected_conf, z_conf)
 
-    # If no plate could be read from the photo, generate a clear pass code so the record is NEVER dropped
     if not detected_plate:
         random_suffix = random.randint(1000, 9999)
         detected_plate = f"PASS-{random_suffix}"
@@ -178,22 +223,23 @@ def process_mobile_photo_capture(
     else:
         is_valid = validate_plate(detected_plate)
 
-    # 3. Vehicle Type & Color Analysis
-    if user_vehicle_type and user_vehicle_type in [v.value for v in VehicleType]:
-        v_type = VehicleType(user_vehicle_type)
+    v_type_conf = None
+    if user_vehicle_type and normalize_vehicle_type(user_vehicle_type) != VehicleType.UNKNOWN:
+        v_type = normalize_vehicle_type(user_vehicle_type)
+    elif veh_det and veh_det.get("class"):
+        v_type = normalize_vehicle_type(veh_det["class"])
+        raw_c = veh_det.get("conf")
+        v_type_conf = round(float(raw_c), 3) if raw_c else None
     else:
-        # Default based on aspect ratio or fallback
-        v_type = VehicleType.CAR
+        v_type = VehicleType.UNKNOWN
 
     v_color = user_color or "white"
 
     if user_load_type and user_load_type in [l.value for l in LoadType]:
         l_type = LoadType(user_load_type)
     else:
-        l_type = LoadType.EMPTY if v_type in (VehicleType.CAR, VehicleType.MOTORCYCLE) else LoadType.UNKNOWN
+        l_type = LoadType.EMPTY if v_type in (VehicleType.CAR, VehicleType.MOTORCYCLE, VehicleType.AUTO_RICKSHAW, VehicleType.VAN) else LoadType.UNKNOWN
 
-    # 4. Generate the 3 evidentiary crops
-    # A) Plate crop
     if detected_bbox:
         bx1, by1, bx2, by2 = detected_bbox
         pad_x = int((bx2 - bx1) * 0.20)
@@ -204,15 +250,21 @@ def process_mobile_photo_capture(
         py2 = min(h, by2 + pad_y)
         plate_img = img.crop((px1, py1, px2, py2))
     else:
-        # Center-lower region where plates usually reside
         plate_img = img.crop((int(w * 0.20), int(h * 0.50), int(w * 0.80), int(h * 0.90)))
 
-    # B) Vehicle Front / Scene overview
-    scene_img = img.copy()
+    if veh_det and veh_det.get("bbox"):
+        vx1, vy1, vx2, vy2 = veh_det["bbox"]
+        vw = max(1, vx2 - vx1)
+        vh = max(1, vy2 - vy1)
+        pad_vx = int(vw * 0.10)
+        pad_vy = int(vh * 0.10)
+        scene_img = img.crop((max(0, vx1 - pad_vx), max(0, vy1 - pad_vy), min(w, vx2 + pad_vx), min(h, vy2 + pad_vy)))
+    else:
+        scene_img = img.copy()
+
     if max(scene_img.size) > 1920:
         scene_img.thumbnail((1920, 1080), Image.Resampling.LANCZOS)
 
-    # C) Cargo / Vehicle Rear crop
     if cargo_bytes:
         raw_cargo = Image.open(io.BytesIO(cargo_bytes)).convert("RGB")
         try:
@@ -220,10 +272,8 @@ def process_mobile_photo_capture(
         except Exception:
             cargo_img = raw_cargo
     else:
-        # Crop upper/center portion of vehicle (bed/roof/cabin)
         cargo_img = img.crop((int(w * 0.10), int(h * 0.08), int(w * 0.90), int(h * 0.65)))
 
-    # Encode all 3 crops as JPEG
     def to_jpeg(pil_img: Image.Image, quality: int = 88) -> bytes:
         buf = io.BytesIO()
         pil_img.save(buf, format="JPEG", quality=quality, optimize=True)
@@ -238,6 +288,7 @@ def process_mobile_photo_capture(
         "plate_conf": detected_conf,
         "plate_valid": is_valid,
         "vehicle_type": v_type,
+        "vehicle_type_confidence": v_type_conf,
         "vehicle_color": v_color,
         "load_type": l_type,
         "plate_bytes": p_bytes,

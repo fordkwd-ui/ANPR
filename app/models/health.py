@@ -1,10 +1,8 @@
-"""Health and heartbeat telemetry model."""
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
-
 
 class Health(Base):
     __tablename__ = "health"

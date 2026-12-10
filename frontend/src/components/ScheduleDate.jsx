@@ -2,18 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Check, ChevronDown, Calendar as CalendarIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-
-export const PRESETS = [
-  { label: 'Today', id: 'today' },
-  { label: 'Yesterday', id: 'yesterday' },
-  { label: 'Last 7 Days', id: '7d' },
-  { label: 'Last 30 Days', id: '30d' },
-  { label: 'Last 365 Days', id: '365d' },
-  { label: 'Week to Date', id: 'wtd' },
-  { label: 'Month to Date', id: 'mtd' },
-  { label: 'Year to Date', id: 'ytd' },
-  { label: 'Custom Range', id: 'custom' },
-];
+import { DATE_PRESETS, computeDateRange } from '@/utils/date';
 
 const DAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
@@ -22,62 +11,36 @@ export const ScheduleDate = ({
   onCancel,
   initialRange,
 }) => {
-  const now = new Date();
   const [selectedPreset, setSelectedPreset] = useState('7d');
-  const [viewDate, setViewDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
-  const [range, setRange] = useState(
-    initialRange || {
+  const [viewDate, setViewDate] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [range, setRange] = useState(() => {
+    if (initialRange) return initialRange;
+    const now = new Date();
+    return {
       start: new Date(now.getTime() - 7 * 86400000),
       end: now,
-    }
-  );
+    };
+  });
 
   const applyPreset = (presetId) => {
     setSelectedPreset(presetId);
-    const today = new Date();
-    today.setHours(23, 59, 59, 999);
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
-    let newStart = new Date(startOfToday);
-    let newEnd = new Date(today);
-
-    if (presetId === 'today') {
-      newStart = startOfToday;
-    } else if (presetId === 'yesterday') {
-      newStart = new Date(startOfToday.getTime() - 86400000);
-      newEnd = new Date(startOfToday.getTime() - 1);
-    } else if (presetId === '7d') {
-      newStart = new Date(startOfToday.getTime() - 6 * 86400000);
-    } else if (presetId === '30d') {
-      newStart = new Date(startOfToday.getTime() - 29 * 86400000);
-    } else if (presetId === '365d') {
-      newStart = new Date(startOfToday.getTime() - 364 * 86400000);
-    } else if (presetId === 'wtd') {
-      const dayOfWeek = (today.getDay() + 6) % 7; // Monday = 0
-      newStart = new Date(startOfToday.getTime() - dayOfWeek * 86400000);
-    } else if (presetId === 'mtd') {
-      newStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    } else if (presetId === 'ytd') {
-      newStart = new Date(today.getFullYear(), 0, 1);
-    } else {
-      return;
-    }
-
-    setRange({ start: newStart, end: newEnd });
-    setViewDate(new Date(newStart.getFullYear(), newStart.getMonth(), 1));
+    const nextRange = computeDateRange(presetId);
+    if (!nextRange) return;
+    setRange(nextRange);
+    setViewDate(new Date(nextRange.start.getFullYear(), nextRange.start.getMonth(), 1));
   };
 
   const handleDateClick = (date) => {
     if (!range.start || (range.start && range.end)) {
       setRange({ start: date, end: null });
       setSelectedPreset('custom');
+    } else if (date < range.start) {
+      setRange({ start: date, end: range.start });
     } else {
-      if (date < range.start) {
-        setRange({ start: date, end: range.start });
-      } else {
-        setRange({ ...range, end: date });
-      }
+      setRange({ ...range, end: date });
     }
   };
 
@@ -194,12 +157,11 @@ export const ScheduleDate = ({
   return (
     <div className="schedule-date-modal-card">
       <div className="schedule-date-body">
-        {/* Preset Sidebar */}
         <aside className="schedule-sidebar">
           <div className="schedule-sidebar-title">
             <CalendarIcon size={14} className="text-forest-600" /> Date Presets
           </div>
-          {PRESETS.map((preset, idx) => (
+          {DATE_PRESETS.map((preset, idx) => (
             <React.Fragment key={preset.id}>
               {[2, 5, 8].includes(idx) && (
                 <div className="schedule-sidebar-divider" />
@@ -227,15 +189,12 @@ export const ScheduleDate = ({
           ))}
         </aside>
 
-        {/* Main Content Area */}
         <main className="schedule-main-content">
-          {/* Inputs Row */}
           <div className="schedule-inputs-row">
             <DateInput label="Audit Start Date" date={range.start} />
             <DateInput label="Audit End Date" date={range.end} />
           </div>
 
-          {/* Calendars Container (2 Months) */}
           <div className="schedule-calendars-row">
             <div className="schedule-calendar-pane">
               {renderMonthGrid(viewDate, true, false)}
@@ -254,7 +213,6 @@ export const ScheduleDate = ({
         </main>
       </div>
 
-      {/* Modal Action Footer */}
       <footer className="schedule-footer">
         <div className="schedule-footer-hint">
           {range.start && range.end ? (
