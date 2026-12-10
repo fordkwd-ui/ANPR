@@ -1,7 +1,7 @@
 [project]
-name = "gate-cloud-backend"
+name = "gate-anpr-cloud"
 version = "0.1.0"
-description = "Cloud backend for forest gate vehicle monitoring system"
+description = "ANPR gate monitoring cloud backend, tracker, and edge worker"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -23,7 +23,13 @@ dependencies = [
     "pytz>=2024.1",
     "httpx>=0.27.0",
     "Pillow>=10.0.0",
+    "opencv-python>=4.9.0",
+    "numpy>=1.26.0",
 ]
+
+[project.optional-dependencies]
+ocr-linux = ["pytesseract>=0.3.10"]
+yolo = ["ultralytics>=8.0.0"]
 
 [build-system]
 requires = ["hatchling"]

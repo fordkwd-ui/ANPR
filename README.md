@@ -17,6 +17,21 @@ It pulls live RTSP video from the gate camera (or NVR) over Tailscale, tracks ea
 
 Requirements: Python 3.12+ and Node.js 20+.
 
+Clone the repository including the vehicle tracker submodule:
+
+```bash
+git clone --recurse-submodules https://github.com/fordkwd-ui/ANPR.git
+cd ANPR
+```
+
+If already cloned without submodules, run:
+
+```bash
+git submodule update --init --recursive
+```
+
+Install Python and frontend dependencies (use `pip install -e ".[ocr-linux]"` on Linux/Windows if Tesseract OCR is used; macOS uses native Apple Vision):
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
@@ -37,6 +52,8 @@ Apply database migrations and seed baseline accounts (`admin`, `reviewer`, `view
 .venv/bin/alembic upgrade head
 .venv/bin/python -m app.scripts.seed
 ```
+
+The seed script prints the generated `DEVICE_API_KEY` (if not already set in `.env`) and creates default accounts including `admin` / `AdminGatePassword2026!`. Change default passwords or rotate credentials after first sign-in.
 
 If you are upgrading an existing local `anpr.db` created before migrations were enabled:
 
