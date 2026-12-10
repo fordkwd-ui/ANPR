@@ -1,7 +1,22 @@
 from functools import lru_cache
 from typing import List, Optional
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REJECTED_JWT_SECRETS = {
+    "change-this-jwt-secret-in-production",
+    "super-secret-key-forest-gate-change-in-prod-2026",
+    "forest-gate-jwt-super-secret-key-prod-2026",
+    "replace-with-a-long-random-secret",
+    "changeme",
+    "secret",
+    "jwt-secret",
+    "your-jwt-secret",
+    "your-secret-key",
+    "default-secret",
+    "test-secret",
+}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -16,10 +31,14 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./anpr.db"
 
-    JWT_SECRET: str = "super-secret-key-forest-gate-change-in-prod-2026"
+    JWT_SECRET: str
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    DEMO_MODE: bool = False
+    DEMO_DATABASE_URL: str = "sqlite+aiosqlite:///./anpr_demo.db"
+    DEMO_MEDIA_DIR: str = "./media_storage_demo"
 
     DEVICE_API_KEY: Optional[str] = None
     CAMERA_RTSP_URL: Optional[str] = None
@@ -27,9 +46,9 @@ class Settings(BaseSettings):
 
     STORAGE_DRIVER: str = "local"
     STORAGE_LOCAL_DIR: str = "./media_storage"
-    S3_ENDPOINT_URL: Optional[str] = "http://localhost:9000"
-    S3_ACCESS_KEY: Optional[str] = "minioadmin"
-    S3_SECRET_KEY: Optional[str] = "minioadmin"
+    S3_ENDPOINT_URL: Optional[str] = None
+    S3_ACCESS_KEY: Optional[str] = None
+    S3_SECRET_KEY: Optional[str] = None
     S3_BUCKET_NAME: str = "anpr-media"
     S3_REGION: str = "auto"
     S3_PUBLIC_URL: Optional[str] = None
@@ -47,6 +66,31 @@ class Settings(BaseSettings):
 
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"
     CORS_ORIGINS: List[str] = Field(default_factory=lambda: ["*"])
+
+    @field_validator("JWT_SECRET")
+    @classmethod
+    def validate_jwt_secret(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if len(cleaned) < 32:
+            raise ValueError("JWT_SECRET must be set to at least 32 characters")
+        if cleaned.lower() in _REJECTED_JWT_SECRETS:
+            raise ValueError("JWT_SECRET uses a rejected placeholder value")
+        if len(set(cleaned)) < 8:
+            raise ValueError("JWT_SECRET lacks sufficient character diversity")
+        return cleaned
+
+    @property
+    def effective_database_url(self) -> str:
+        if self.DEMO_MODE:
+            return self.DEMO_DATABASE_URL
+        return self.DATABASE_URL
+
+    @property
+    def effective_storage_local_dir(self) -> str:
+        if self.DEMO_MODE:
+            return self.DEMO_MEDIA_DIR
+        return self.STORAGE_LOCAL_DIR
+
 
 @lru_cache()
 def get_settings() -> Settings:

@@ -6,11 +6,17 @@ export function LoginPortal({
   setLoginForm,
   loginError,
   loginLoading,
+  demoMode,
   onSubmit,
 }) {
   return (
     <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50/60">
       <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 shadow-xl shadow-slate-900/5 overflow-hidden">
+        {demoMode && (
+          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-[11px] font-semibold text-amber-900">
+            DEMO MODE ACTIVE — Isolated demo database &amp; synthetic data
+          </div>
+        )}
         <div className="px-8 pt-8 pb-6 border-b border-slate-100 text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-sm shadow-emerald-900/20">
             <Shield size={24} />

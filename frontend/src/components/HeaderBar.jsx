@@ -8,6 +8,7 @@ import {
   Calendar,
   Volume2,
   VolumeX,
+  PlusCircle,
   Users,
   LogOut,
   LogIn,
@@ -23,8 +24,11 @@ export function HeaderBar({
   totalCount,
   audioEnabled,
   setAudioEnabled,
+  demoMode,
+  isSimulating,
   currentUser,
   onHeartbeatPing,
+  onGenerateDemoPass,
   onOpenCapture,
   onOpenUsers,
   onLogout,
@@ -39,11 +43,16 @@ export function HeaderBar({
             <Shield size={18} />
           </div>
           <div>
-            <div className="text-sm font-bold tracking-tight text-slate-900">
-              ANPR Gate Monitor
+            <div className="flex items-center gap-2 text-sm font-bold tracking-tight text-slate-900">
+              <span>ANPR Gate Monitor</span>
+              {demoMode && (
+                <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                  Demo Mode
+                </span>
+              )}
             </div>
             <div className="text-[11px] font-medium text-slate-500">
-              Tailscale RTSP • Live Gate Register
+              {demoMode ? 'Isolated Demo Environment' : 'Tailscale RTSP • Live Gate Register'}
             </div>
           </div>
         </div>
@@ -138,6 +147,19 @@ export function HeaderBar({
           >
             {audioEnabled ? <Volume2 size={15} className="text-emerald-700" /> : <VolumeX size={15} className="text-slate-400" />}
           </button>
+
+          {demoMode && currentUser?.role === 'admin' && (
+            <button
+              type="button"
+              disabled={isSimulating}
+              onClick={onGenerateDemoPass}
+              title="Generate a synthetic sample vehicle pass (Demo Mode)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 transition cursor-pointer"
+            >
+              <PlusCircle size={13} />
+              <span>{isSimulating ? 'Generating...' : 'Sample Pass'}</span>
+            </button>
+          )}
 
           <button
             type="button"

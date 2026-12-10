@@ -30,6 +30,7 @@ dependencies = [
 [project.optional-dependencies]
 ocr-linux = ["pytesseract>=0.3.10"]
 yolo = ["ultralytics>=8.0.0"]
+dev = ["pytest>=8.0.0"]
 
 [build-system]
 requires = ["hatchling"]

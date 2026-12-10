@@ -29,6 +29,11 @@ export function DossierModal({
             <span className="rounded-md bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-white">
               PASS #{String(detection.day_serial || detection.id).padStart(3, '0')}
             </span>
+            {(detection.camera_id === 'demo-simulator' || (detection.event_id || detection.event_uid || '').startsWith('demo-')) && (
+              <span className="rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                Sample Data
+              </span>
+            )}
             <HsrpPlate
               plate={detection.plate}
               rawPlate={detection.plate_raw}

@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import uuid
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.config import get_settings
 from app.core.dedupe import compute_detection_status
-from app.core.dependencies import get_current_actor, get_current_device
+from app.core.dependencies import get_current_actor, get_current_device, require_role
 from app.core.ocr_helper import process_mobile_photo_capture
 from app.core.plate import normalize_plate, validate_plate
 from app.db.session import get_db
@@ -24,7 +25,7 @@ from app.models.detection import (
     normalize_vehicle_type,
 )
 from app.models.gate import Device, Gate
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.event import DetectionRead, EventCreate, LateLoadUpdate
 from app.services.detection_service import DetectionService
 from app.services.storage import get_storage
@@ -232,48 +233,121 @@ async def capture_event_photo(
 _sim_cycle_index = 0
 
 
+def _render_demo_plate_jpeg(plate_text: str) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (360, 120), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([4, 4, 355, 115], outline=(15, 23, 42), width=4)
+    draw.rectangle([4, 4, 42, 115], fill=(3, 51, 153))
+    font_lg = ImageFont.load_default(size=30)
+    font_sm = ImageFont.load_default(size=12)
+    draw.text((11, 52), "IND", fill=(255, 255, 255), font=font_sm)
+    draw.text((62, 34), plate_text, fill=(15, 23, 42), font=font_lg)
+    draw.text((64, 88), "SYNTHETIC DEMO PLATE", fill=(100, 116, 139), font=font_sm)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _render_demo_vehicle_jpeg(plate_text: str, vehicle_label: str, color_name: str) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (800, 480), (226, 232, 240))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 260, 800, 480], fill=(71, 85, 105))
+    draw.rectangle([0, 0, 800, 36], fill=(15, 23, 42))
+
+    body_colors = {
+        "silver": (203, 213, 225),
+        "yellow": (250, 204, 21),
+        "blue": (56, 189, 248),
+        "white": (248, 250, 252),
+    }
+    fill_rgb = body_colors.get(color_name.lower(), (226, 232, 240))
+    draw.rounded_rectangle([190, 125, 610, 345], radius=24, fill=fill_rgb, outline=(30, 41, 59), width=4)
+    draw.rounded_rectangle([240, 145, 560, 220], radius=12, fill=(51, 65, 85))
+    draw.ellipse([235, 315, 305, 385], fill=(15, 23, 42))
+    draw.ellipse([495, 315, 565, 385], fill=(15, 23, 42))
+    draw.rectangle([305, 275, 495, 325], fill=(255, 255, 255), outline=(15, 23, 42), width=3)
+
+    font_hdr = ImageFont.load_default(size=15)
+    font_plt = ImageFont.load_default(size=22)
+    font_sub = ImageFont.load_default(size=16)
+    draw.text((18, 9), "SAMPLE / DEMO MODE — SYNTHETIC VEHICLE IMAGE", fill=(248, 250, 252), font=font_hdr)
+    draw.text((322, 287), plate_text, fill=(15, 23, 42), font=font_plt)
+    draw.text((295, 412), f"Class: {vehicle_label.upper()} ({color_name})", fill=(248, 250, 252), font=font_sub)
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
 @router.post(
     "/events/simulate",
     response_model=DetectionRead,
     status_code=status.HTTP_200_OK,
-    summary="Simulate edge vehicle crossing for instant live demo",
+    summary="Generate synthetic demo pass (admin + DEMO_MODE=true only)",
 )
 async def post_simulate_event(
+    current_user: User = Depends(require_role(UserRole.ADMIN)),
     db: AsyncSession = Depends(get_db),
     storage: StorageDriver = Depends(get_storage),
 ):
     global _sim_cycle_index
     settings = get_settings()
+    if not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo simulator is disabled when DEMO_MODE is off",
+        )
+
     stmt = select(Gate).limit(1)
     result = await db.execute(stmt)
     gate = result.scalar_one_or_none()
 
     if not gate:
-        gate = Gate(name="Pine Valley Forest Gate", timezone="Asia/Kolkata")
+        gate = Gate(name="Demo Gate", timezone=settings.DEFAULT_TIMEZONE)
         db.add(gate)
         await db.commit()
         await db.refresh(gate)
 
     sample_profiles = [
         {
-            "plate": "KA 05 MN 4821",
-            "vehicle_type": VehicleType.TRUCK,
-            "vehicle_type_confidence": 0.94,
-            "color": "yellow",
-            "make": "Tata",
-            "model": "Prima 4028.S",
-            "load_type": LoadType.TIMBER_LOGS,
-            "load_conf": 0.95,
+            "plate": "ZZ 01 DM 1001",
+            "vehicle_type": VehicleType.CAR,
+            "vehicle_type_confidence": 0.96,
+            "color": "silver",
+            "load_type": LoadType.EMPTY,
+            "load_conf": 1.0,
             "speed_kph": 0.0,
             "direction": "Stationary (Gate)",
         },
         {
-            "plate": "MH 12 AB 9988",
-            "vehicle_type": VehicleType.CAR,
-            "vehicle_type_confidence": 0.95,
-            "color": "silver",
-            "make": "Toyota",
-            "model": "Innova",
+            "plate": "ZZ 02 DM 2048",
+            "vehicle_type": VehicleType.TRUCK,
+            "vehicle_type_confidence": 0.94,
+            "color": "yellow",
+            "load_type": LoadType.EMPTY,
+            "load_conf": 0.95,
+            "speed_kph": 14.0,
+            "direction": "Ingress (Entry)",
+        },
+        {
+            "plate": "ZZ 03 DM 3072",
+            "vehicle_type": VehicleType.BUS,
+            "vehicle_type_confidence": 0.92,
+            "color": "blue",
+            "load_type": LoadType.EMPTY,
+            "load_conf": 0.95,
+            "speed_kph": 11.5,
+            "direction": "Ingress (Entry)",
+        },
+        {
+            "plate": "ZZ 04 DM 4096",
+            "vehicle_type": VehicleType.MOTORCYCLE,
+            "vehicle_type_confidence": 0.91,
+            "color": "white",
             "load_type": LoadType.EMPTY,
             "load_conf": 1.0,
             "speed_kph": 0.0,
@@ -283,19 +357,18 @@ async def post_simulate_event(
 
     profile = sample_profiles[_sim_cycle_index % len(sample_profiles)]
     _sim_cycle_index += 1
-    sim_uid = f"sim-{uuid.uuid4()}"
+    sim_uid = f"demo-{uuid.uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
 
     payload = EventCreate(
         event_uid=sim_uid,
-        camera_id="cam_a_anpr_4k",
-        captured_at=datetime.now(timezone.utc),
+        camera_id="demo-simulator",
+        captured_at=now,
         plate_raw=profile["plate"],
-        plate_conf=1.00,
+        plate_conf=0.98,
         vehicle_type=profile["vehicle_type"],
         vehicle_type_confidence=profile["vehicle_type_confidence"],
         vehicle_color=profile["color"],
-        vehicle_make=profile["make"],
-        vehicle_model=profile["model"],
         speed_kph=profile["speed_kph"],
         direction=profile["direction"],
         speed_reliability=1.0,
@@ -305,6 +378,24 @@ async def post_simulate_event(
     )
 
     detection, _ = await DetectionService.ingest_event(db, gate, payload)
+
+    compact_plate = normalize_plate(profile["plate"])
+    plate_bytes = _render_demo_plate_jpeg(compact_plate)
+    vehicle_bytes = _render_demo_vehicle_jpeg(compact_plate, profile["vehicle_type"].value, profile["color"])
+
+    plate_key = build_media_object_key(detection.camera_id, detection.event_uid, "plate", ".jpg")
+    vehicle_key = build_media_object_key(detection.camera_id, detection.event_uid, "vehicle", ".jpg")
+    b_plate = await storage.save_file(plate_key, plate_bytes, "image/jpeg")
+    b_veh = await storage.save_file(vehicle_key, vehicle_bytes, "image/jpeg")
+    await _upsert_media_record(db, detection, MediaKind.PLATE, plate_key, b_plate, now)
+    await _upsert_media_record(db, detection, MediaKind.SCENE, vehicle_key, b_veh, now)
+    detection.media_ready = True
+    await db.commit()
+
+    res_det = await db.execute(
+        select(Detection).options(selectinload(Detection.media)).where(Detection.id == detection.id)
+    )
+    detection = res_det.scalar_one()
 
     read_data = DetectionRead.model_validate(detection)
     read_data.thumbnails = await _build_signed_thumbnails(

@@ -17,7 +17,7 @@ from app.db.session import get_async_database_url
 
 def get_url():
     settings = get_settings()
-    return get_async_database_url(settings.DATABASE_URL)
+    return get_async_database_url(settings.effective_database_url)
 
 def run_migrations_offline() -> None:
     url = get_url()
