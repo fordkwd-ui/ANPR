@@ -1030,7 +1030,8 @@ def run_opencv_camera_stream(
                 tid = tr["track_id"]
                 if synthesized_mode:
                     tr["synthesized_bbox"] = True
-                track_bbox = tr.get("best_bbox")
+                obs_list = tr.get("observations") or []
+                track_bbox = obs_list[-1].bbox if obs_list else tr.get("best_bbox")
                 if not track_bbox:
                     continue
                 plate, p_conf, p_bytes, p_bbox, _texts, _is_two = run_ocr_for_vehicle_bbox(frame, track_bbox)
@@ -1065,7 +1066,8 @@ def run_opencv_camera_stream(
             if show_gui:
                 display_frame = frame.copy()
                 for tr in active_tracks:
-                    tb = tr.get("best_bbox")
+                    obs_list = tr.get("observations") or []
+                    tb = obs_list[-1].bbox if obs_list else tr.get("best_bbox")
                     if tb:
                         tx1, ty1, tx2, ty2 = tb
                         color = (0, 255, 128) if tr["in_sweet_spot"] else (255, 200, 0)

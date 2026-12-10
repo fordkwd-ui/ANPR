@@ -30,7 +30,7 @@ If already cloned without submodules, run:
 git submodule update --init --recursive
 ```
 
-Install Python and frontend dependencies (use `pip install -e ".[ocr-linux]"` on Linux/Windows if Tesseract OCR is used; macOS uses native Apple Vision):
+Install Python and frontend dependencies (use `pip install -e ".[yolo]"` to include YOLOv8 vehicle detection, and add `ocr-linux` on Linux/Windows for Tesseract OCR; macOS uses native Apple Vision):
 
 ```bash
 python -m venv .venv
