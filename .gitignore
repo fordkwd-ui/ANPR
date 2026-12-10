@@ -33,6 +33,8 @@ wheels/
 *.sqlite3
 local_storage/
 media_storage/
+media_storage_demo/
+anpr_demo.db
 recordings/
 scratch/
 gate_captures/

@@ -4,6 +4,10 @@ Vehicle number plate recognition, tracking, and gate log dashboard built with Fa
 
 It pulls live RTSP video from the gate camera (or NVR) over Tailscale, tracks each passing vehicle, reads its plate across frames, classifies vehicle type (`car`, `motorcycle`, `auto_rickshaw`, `van`, `bus`, `truck`, `unknown`), saves separate plate and full-vehicle images, and displays them on the dashboard.
 
+For an internal management demo without a live camera, see [docs/demo.md](docs/demo.md).
+
+![ANPR Gate Monitor Demo Dashboard](docs/demo-dashboard.png)
+
 ## Project Layout
 
 - `app/` — FastAPI backend, SQLAlchemy models, API routes, signed media serving, WebSocket stream, seed/retention jobs
@@ -40,20 +44,23 @@ pip install -e .
 cd frontend && npm install && cd ..
 ```
 
-Create `.env` from `.env.example` and set your secrets, `CAMERA_RTSP_URL`, `CAMERA_ID`, and storage settings:
+Create `.env` from `.env.example` and generate a strong `JWT_SECRET` (at least 32 characters; known placeholders are rejected at startup):
 
 ```bash
 cp .env.example .env
+python -c 'import secrets; print(secrets.token_urlsafe(48))'
 ```
 
-Apply database migrations and seed baseline accounts (`admin`, `reviewer`, `viewer`) and device key:
+Paste the generated value into `JWT_SECRET` in `.env`, then set `CAMERA_RTSP_URL`, `CAMERA_ID`, and storage settings as needed.
+
+Apply database migrations and explicitly bootstrap an initial admin account and gate device key (no default accounts or fixed passwords are created automatically on startup):
 
 ```bash
 .venv/bin/alembic upgrade head
-.venv/bin/python -m app.scripts.seed
+.venv/bin/python -m app.scripts.seed --username admin --role admin
 ```
 
-The seed script prints the generated `DEVICE_API_KEY` (if not already set in `.env`) and creates default accounts including `admin` / `AdminGatePassword2026!`. Change default passwords or rotate credentials after first sign-in.
+You will be prompted securely for a password (minimum 12 characters). For automated setups, pass `--password-env MY_ADMIN_PASS` or `--password-stdin`. If `DEVICE_API_KEY` is not already set in `.env`, the bootstrap command prints a newly generated key to store in `.env`.
 
 If you are upgrading an existing local `anpr.db` created before migrations were enabled:
 
@@ -61,6 +68,22 @@ If you are upgrading an existing local `anpr.db` created before migrations were 
 .venv/bin/alembic stamp 0001_initial_schema
 .venv/bin/alembic upgrade head
 ```
+
+## Rotating Credentials on Existing Installs
+
+Existing accounts and detection records are preserved across restarts and upgrades. Rotate secrets without modifying existing data:
+
+1. **Rotate `JWT_SECRET`**: Update `JWT_SECRET` in `.env` with a new `secrets.token_urlsafe(48)` value and restart the backend (existing login sessions and signed media links are re-issued on refresh/reload).
+2. **Rotate an Account Password**:
+   ```bash
+   .venv/bin/python -m app.scripts.seed --username admin --role admin --rotate
+   ```
+   Admins can also rotate or deactivate other user accounts via `PATCH /api/v1/users/{user_id}` or the **Accounts** modal.
+3. **Rotate `DEVICE_API_KEY`**: Update `DEVICE_API_KEY` in `.env` (or leave unset to generate one) and run:
+   ```bash
+   .venv/bin/python -m app.scripts.seed --rotate-device-key
+   ```
+   Update the matching `DEVICE_API_KEY` on your edge worker and restart it.
 
 ## Running Locally
 
@@ -105,8 +128,11 @@ Send a simulated test pass:
 | Variable | Default | Notes |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./anpr.db` | Database connection URL |
-| `JWT_SECRET` | — | Signing secret for JWT auth and signed media URLs |
+| `JWT_SECRET` | — | Required strong secret (`>= 32` chars) for JWT auth and signed media URLs |
 | `DEVICE_API_KEY` | — | Shared `X-API-Key` for edge workers |
+| `DEMO_MODE` | `false` | Set `true` to run an isolated demo database/media directory with synthetic passes |
+| `DEMO_DATABASE_URL` | `sqlite+aiosqlite:///./anpr_demo.db` | Database URL used when `DEMO_MODE=true` |
+| `DEMO_MEDIA_DIR` | `./media_storage_demo` | Local media directory used when `DEMO_MODE=true` |
 | `CAMERA_RTSP_URL` | `""` | Gate camera / NVR RTSP URL over Tailscale |
 | `CAMERA_ID` | `cam-a-anpr` | Logical camera identifier used in storage paths |
 | `STORAGE_DRIVER` | `local` | `local` or `s3` |
@@ -129,7 +155,7 @@ Edge calls use `X-API-Key`; dashboard calls use `Authorization: Bearer <JWT>`.
 - `PUT /api/v1/detections/{id}/media` — Stage 2 image upload (`plate` and `vehicle`, stored at `{camera_id}/{event_id}/plate.jpg` and `{camera_id}/{event_id}/vehicle.jpg`)
 - `POST /api/v1/events/capture` — Direct photo upload + OCR + vehicle/plate image generation
 - `POST /api/v1/events/camera-push` — Smart camera JSON/XML/multipart webhook
-- `POST /api/v1/events/simulate` — Demo pass trigger from dashboard
+- `POST /api/v1/events/simulate` — Synthetic demo pass trigger (`admin` only while `DEMO_MODE=true`)
 - `POST /api/v1/heartbeat` — Edge camera health status update
 - `GET /api/v1/detections` — List/filter detections (`plate`, `vehicle_type`, `load_type`, `status`, date range)
 - `PATCH /api/v1/detections/{id}` — Manual correction/verification (logged to `corrections`)

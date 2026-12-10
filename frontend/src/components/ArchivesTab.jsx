@@ -241,7 +241,12 @@ export function ArchivesTab({
                     return (
                       <tr key={d.id || idx} className="hover:bg-slate-50/70 transition">
                         <td className="px-4 py-3 font-mono font-semibold text-slate-600 tabular-nums">
-                          #{String(d.day_serial || idx + 1).padStart(3, '0')}
+                          <div>#{String(d.day_serial || idx + 1).padStart(3, '0')}</div>
+                          {(d.camera_id === 'demo-simulator' || (d.event_id || d.event_uid || '').startsWith('demo-')) && (
+                            <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase tracking-wide text-amber-900">
+                              Sample Data
+                            </span>
+                          )}
                         </td>
 
                         <td className="px-4 py-3">

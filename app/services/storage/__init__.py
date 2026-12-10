@@ -16,4 +16,4 @@ def get_storage() -> StorageDriver:
             region=settings.S3_REGION,
             public_url=settings.S3_PUBLIC_URL,
         )
-    return LocalStorageDriver(base_dir=settings.STORAGE_LOCAL_DIR)
+    return LocalStorageDriver(base_dir=settings.effective_storage_local_dir)

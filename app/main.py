@@ -16,8 +16,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     setup_logging(debug=settings.DEBUG)
     get_storage()
-    from app.scripts.seed import ensure_baseline_data
-    await ensure_baseline_data(quiet=True)
+    from app.scripts.seed import ensure_runtime_schema
+    await ensure_runtime_schema()
     from app.services.websocket import broadcaster
     broadcaster.start_background_tasks()
     yield
@@ -85,10 +85,12 @@ def create_app() -> FastAPI:
     @app.get("/health", tags=["System"])
     @app.get(f"{settings.API_V1_PREFIX}/ping", tags=["System"])
     async def health_check():
+        cfg = get_settings()
         return {
             "status": "ok",
-            "service": settings.PROJECT_NAME,
+            "service": cfg.PROJECT_NAME,
             "version": "0.1.0",
+            "demo_mode": cfg.DEMO_MODE,
         }
 
     @app.api_route(f"{settings.API_V1_PREFIX}/media/{{file_path:path}}", methods=["GET", "HEAD"], tags=["Media"])

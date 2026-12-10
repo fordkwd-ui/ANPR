@@ -53,6 +53,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState('table');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [toastMessage, setToastMessage] = useState('');
+  const [demoMode, setDemoMode] = useState(false);
+  const [isSimulating, setIsSimulating] = useState(false);
 
   const [searchPlate, setSearchPlate] = useState('');
   const [filterVehicleType, setFilterVehicleType] = useState('');
@@ -175,6 +177,17 @@ export default function App() {
   }, [token, handleLogout]);
 
   useEffect(() => {
+    fetch(`${API_BASE}/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.demo_mode === 'boolean') {
+          setDemoMode(d.demo_mode);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!token) return;
     const timer = setTimeout(() => {
       fetchData();
@@ -187,6 +200,17 @@ export default function App() {
       clearInterval(interval);
     };
   }, [token, fetchData]);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.demo_mode === 'boolean') {
+          setDemoMode(d.demo_mode);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -360,6 +384,29 @@ export default function App() {
       }
     } catch {
       showToast('Telemetry server currently unreachable.');
+    }
+  };
+
+  const handleGenerateDemoPass = async () => {
+    if (!demoMode || currentUser?.role !== 'admin') return;
+    setIsSimulating(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/events/simulate`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const created = await res.json();
+        showToast(`Sample pass generated: ${created.plate} (${formatVehicleType(created.vehicle_type)})`);
+        fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.detail || 'Sample pass generation denied.');
+      }
+    } catch {
+      showToast('Could not reach demo pass endpoint.');
+    } finally {
+      setIsSimulating(false);
     }
   };
 
@@ -703,6 +750,7 @@ export default function App() {
         setLoginForm={setLoginForm}
         loginError={loginError}
         loginLoading={loginLoading}
+        demoMode={demoMode}
         onSubmit={handleLogin}
       />
     );
@@ -710,6 +758,11 @@ export default function App() {
 
   return (
     <div className="gov-app-shell">
+      {demoMode && (
+        <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-900">
+          DEMO MODE ACTIVE — Running on isolated demo database &amp; media directory with synthetic sample vehicle data. Live camera stream not required.
+        </div>
+      )}
       {toastMessage && (
         <div className="gov-toast">
           <Check size={16} color="var(--forest-green-400)" />
@@ -727,8 +780,11 @@ export default function App() {
         totalCount={detections.length}
         audioEnabled={audioEnabled}
         setAudioEnabled={setAudioEnabled}
+        demoMode={demoMode}
+        isSimulating={isSimulating}
         currentUser={currentUser}
         onHeartbeatPing={handleHeartbeatPing}
+        onGenerateDemoPass={handleGenerateDemoPass}
         onOpenCapture={() => {
           setShowCaptureModal(true);
           setCapturePhotoFile(null);

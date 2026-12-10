@@ -36,7 +36,7 @@ def get_async_database_url(url: str) -> str:
     return url
 
 settings = get_settings()
-db_url = get_async_database_url(settings.DATABASE_URL)
+db_url = get_async_database_url(settings.effective_database_url)
 
 engine_kwargs = {"echo": settings.DEBUG}
 if "sqlite" in db_url:
